@@ -162,6 +162,15 @@ interface ReportSlot {
 // resumed since) produces slots only on the days it was in use, replayed
 // from its status events like the calendar does; with no events it falls
 // back to its current `active` flag.
+function wasInUseOnDate(
+  m: Medication,
+  date: string,
+  statusEventsByMed: Map<string, { event: string; event_at: string }[]>,
+): boolean {
+  const events = statusEventsByMed.get(m.id);
+  return events && events.length > 0 ? wasActiveOnLocalDate(events, date) : m.active;
+}
+
 function reportSlotsForDate(
   date: string,
   medications: Medication[],
@@ -170,11 +179,9 @@ function reportSlotsForDate(
   graceMinutes: number,
   statusEventsByMed: Map<string, { event: string; event_at: string }[]>,
 ): ReportSlot[] {
-  const medsForDate = medications.filter((m) => {
-    if (m.as_needed || date < (m.start_date ?? m.created_at.slice(0, 10))) return false;
-    const events = statusEventsByMed.get(m.id);
-    return events && events.length > 0 ? wasActiveOnLocalDate(events, date) : m.active;
-  });
+  const medsForDate = medications.filter(
+    (m) => !m.as_needed && date >= (m.start_date ?? m.created_at.slice(0, 10)) && wasInUseOnDate(m, date, statusEventsByMed),
+  );
   if (medsForDate.length === 0) return [];
   const dayLogs = logs.filter((l) => l.scheduled_for_date === date);
   const slots = generateDaySlots(date, medsForDate, [], [], dayLogs, [], { ignoreDashboardVisibility: true });
@@ -433,7 +440,12 @@ export async function buildReportData(options: ReportOptions): Promise<ReportDat
   });
   const fromLogs: MissedDoseRow[] = logs.flatMap((l) => {
     const medication = medById.get(l.medication_id);
-    return medication && !activeRequiredMedIds.has(l.medication_id) && (l.status === "missed" || l.status === "skipped")
+    // Generated slots already cover an active required medication on the days
+    // it was in use; its explicit logs on days it was not (discontinued, then
+    // resumed) have no slot, so they are kept here.
+    const coveredBySlots =
+      activeRequiredMedIds.has(l.medication_id) && medication && wasInUseOnDate(medication, l.scheduled_for_date, statusEventsByMed);
+    return medication && !coveredBySlots && (l.status === "missed" || l.status === "skipped")
       ? [{ medication, date: l.scheduled_for_date, time: l.scheduled_time.slice(0, 5), status: l.status }]
       : [];
   });

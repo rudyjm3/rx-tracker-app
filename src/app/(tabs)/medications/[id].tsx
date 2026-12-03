@@ -1206,7 +1206,9 @@ function StatusChangeSheet({
   const [effectiveDay, setEffectiveDay] = useState(
     initialDay && !isFutureLocalDate(initialDay) ? initialDay : todayLocalDate(),
   );
-  const [affectedLogs, setAffectedLogs] = useState<DoseLog[]>([]);
+  // Results are tagged with the day they were fetched for, so a slow response
+  // for a previous date is never applied to the current one.
+  const [affected, setAffected] = useState<{ day: string; logs: DoseLog[] } | null>(null);
   const [choices, setChoices] = useState<AffectedChoices>({});
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -1220,10 +1222,10 @@ function StatusChangeSheet({
     let cancelled = false;
     getLogsAfterDate(medication.id, effectiveDay)
       .then((logs) => {
-        if (!cancelled) setAffectedLogs(logs);
+        if (!cancelled) setAffected({ day: effectiveDay, logs });
       })
       .catch(() => {
-        if (!cancelled) setAffectedLogs([]);
+        if (!cancelled) setAffected({ day: effectiveDay, logs: [] });
       });
     return () => {
       cancelled = true;
@@ -1231,7 +1233,9 @@ function StatusChangeSheet({
   }, [direction, isPast, effectiveDay, medication.id]);
 
   // Only a backdated discontinue has anything to review.
-  const shownLogs = direction === 'discontinue' && isPast ? affectedLogs : [];
+  const reviewing = direction === 'discontinue' && isPast;
+  const reviewReady = !reviewing || affected?.day === effectiveDay;
+  const shownLogs = reviewing && affected?.day === effectiveDay ? affected.logs : [];
 
   function requestClose() {
     if (!saving) onClose();
@@ -1243,6 +1247,7 @@ function StatusChangeSheet({
       setFormError("The date can't be in the future.");
       return;
     }
+    if (!reviewReady) return;
     setSaving(true);
     try {
       if (direction === 'discontinue') await deactivateMedication(medication.id, reason, comment, effectiveDay);
@@ -1282,6 +1287,7 @@ function StatusChangeSheet({
             variant={direction === 'discontinue' ? 'danger' : 'primary'}
             className="flex-1"
             loading={saving}
+            disabled={!reviewReady}
             onPress={handleSubmit}
           />
         </>
