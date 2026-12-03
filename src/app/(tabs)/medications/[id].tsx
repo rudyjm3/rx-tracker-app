@@ -22,7 +22,15 @@ import { Text } from '@/components/ui/text';
 import { TimeField } from '@/components/ui/time-field';
 import { cn } from '@/lib/cn';
 import { confirmDestructive } from '@/lib/confirm';
-import { getTodayLogs, recordDoseAtTime, type DoseFeedback } from '@/lib/dose-logs';
+import { AffectedDosesReview, type AffectedChoices } from '@/components/affected-doses-review';
+import {
+  applyAffectedLogActions,
+  getLogsAfterDate,
+  getTodayLogs,
+  recordDoseAtTime,
+  type DoseFeedback,
+} from '@/lib/dose-logs';
+import { isFutureLocalDate, todayLocalDate } from '@/lib/effective-date';
 import { adjustQuantity, deleteRefill, getRefillHistory, logRefill, setNextRefillDate, updateRefill } from '@/lib/inventory';
 import {
   activateMedication,
@@ -32,7 +40,9 @@ import {
   getGroupMembers,
   getGroups,
   getMedication,
+  updateDoseChangeDate,
   updatePrescribedDose,
+  updateStatusEventDate,
 } from '@/lib/medications';
 import { MEDICATION_TYPE_LABELS } from '@/lib/medication-ui';
 import { addNote, deleteNote, getNotes, updateNote } from '@/lib/notes';
@@ -65,6 +75,7 @@ import type {
 import {
   daysUntilRunout,
   formatDate,
+  localDateFromTimestamp,
   suggestNextRefillDate,
   localDateString,
   scheduleSummary,
@@ -94,7 +105,7 @@ const SEVERITY_FG: Record<SideEffectSeverity, string> = {
   severe: 'text-status-danger dark:text-status-danger',
 };
 
-const DISCONTINUE_REASONS = ["End of regimen", "Side effects", "Doctor's orders", "Other"] as const;
+const DISCONTINUE_REASONS = ["End of regimen", "Dose change", "Side effects", "Doctor's orders", "Other"] as const;
 const RESUME_REASONS = ["Doctor's orders", "Symptoms returned", "Retrying", "Restarting regimen", "Other"] as const;
 
 export default function MedicationDetailScreen() {
@@ -326,7 +337,7 @@ export default function MedicationDetailScreen() {
           <SectionTitle>Dose & Status History</SectionTitle>
           <Card flat className="p-3">
             {doseHistory.map((entry) => (
-              <DoseHistoryRow key={`${entry.type}-${entry.data.id}`} entry={entry} />
+              <DoseHistoryRow key={`${entry.type}-${entry.data.id}`} entry={entry} onChanged={load} />
             ))}
           </Card>
         </View>
@@ -641,10 +652,30 @@ function RefillHistoryRow({
   );
 }
 
-function DoseHistoryRow({ entry }: { entry: DoseHistoryEntry }) {
+function DoseHistoryRow({ entry, onChanged }: { entry: DoseHistoryEntry; onChanged: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [date, setDate] = useState(localDateFromTimestamp(entry.at));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save() {
+    setSaving(true);
+    setError(null);
+    try {
+      if (entry.type === 'dose_change') await updateDoseChangeDate(entry.data.id, date);
+      else await updateStatusEventDate(entry.data.id, entry.data.event, date);
+      setEditing(false);
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't update the date");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <View className="gap-0.5 border-b border-brand-border py-2 last:border-b-0 dark:border-night-border">
-      <Text className="text-xs font-semibold text-brand-navy dark:text-white">{new Date(entry.at).toLocaleDateString()}</Text>
+      <Text className="text-xs font-semibold text-brand-navy dark:text-white">{formatDate(localDateFromTimestamp(entry.at))}</Text>
       {entry.type === 'dose_change' ? (
         <Text muted className="text-xs">
           Dose changed
@@ -658,6 +689,26 @@ function DoseHistoryRow({ entry }: { entry: DoseHistoryEntry }) {
           {entry.data.reason && ` — ${entry.data.reason}`}
           {entry.data.comment && ` (${entry.data.comment})`}
         </Text>
+      )}
+      {editing ? (
+        <View className="gap-2 pt-1">
+          <DateField label="New date" value={date} onChange={setDate} maximumDate={new Date()} />
+          {error ? <Text className="text-xs text-status-danger dark:text-status-danger">{error}</Text> : null}
+          <View className="flex-row gap-2">
+            <Button label="Cancel" variant="ghost" className="flex-1" onPress={() => setEditing(false)} disabled={saving} />
+            <Button
+              label={saving ? 'Saving…' : 'Save'}
+              className="flex-1"
+              loading={saving}
+              disabled={!date || isFutureLocalDate(date)}
+              onPress={save}
+            />
+          </View>
+        </View>
+      ) : (
+        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setEditing(true)}>
+          <Text className="text-xs text-brand-blue underline dark:text-brand-blue">Edit date</Text>
+        </Pressable>
       )}
     </View>
   );
@@ -901,11 +952,16 @@ function UpdatePrescribedDoseSheet({
   const [amount, setAmount] = useState(medication.dose_amount != null ? String(medication.dose_amount) : '');
   const [unit, setUnit] = useState(medication.dose_unit ?? '');
   const [reason, setReason] = useState('');
+  const [startsOn, setStartsOn] = useState(todayLocalDate());
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   async function handleSubmit() {
     setFormError(null);
+    if (!startsOn || isFutureLocalDate(startsOn)) {
+      setFormError("The start date can't be in the future.");
+      return;
+    }
     const amountValue = Number(amount);
     if (!amount.trim() || !Number.isFinite(amountValue) || amountValue <= 0) {
       setFormError('New dose amount must be greater than zero.');
@@ -913,7 +969,7 @@ function UpdatePrescribedDoseSheet({
     }
     setSaving(true);
     try {
-      await updatePrescribedDose(medication.id, amountValue, unit, reason.trim());
+      await updatePrescribedDose(medication.id, amountValue, unit, reason.trim(), startsOn);
       onSaved();
     } catch (e) {
       setFormError(e instanceof Error ? e.message : "Couldn't update prescribed dose");
@@ -941,6 +997,7 @@ function UpdatePrescribedDoseSheet({
           <Field label="Unit" value={unit} onChangeText={setUnit} placeholder="mg" />
         </View>
       </View>
+      <DateField label="Starts on" value={startsOn} onChange={setStartsOn} maximumDate={new Date()} />
       <Field
         label="Reason (optional)"
         className="min-h-20"
@@ -968,8 +1025,33 @@ function StatusChangeSheet({
   const reasons = direction === 'discontinue' ? DISCONTINUE_REASONS : RESUME_REASONS;
   const [reason, setReason] = useState<string>(reasons[0]);
   const [comment, setComment] = useState('');
+  const [effectiveDay, setEffectiveDay] = useState(todayLocalDate());
+  const [affectedLogs, setAffectedLogs] = useState<DoseLog[]>([]);
+  const [choices, setChoices] = useState<AffectedChoices>({});
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const isPast = effectiveDay < todayLocalDate();
+
+  // Backdated discontinue: list what was logged after the last day so the
+  // user can keep, skip or delete it. Plain select; the RPC needs no tz logic.
+  useEffect(() => {
+    if (direction !== 'discontinue' || !isPast) return;
+    let cancelled = false;
+    getLogsAfterDate(medication.id, effectiveDay)
+      .then((logs) => {
+        if (!cancelled) setAffectedLogs(logs);
+      })
+      .catch(() => {
+        if (!cancelled) setAffectedLogs([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [direction, isPast, effectiveDay, medication.id]);
+
+  // Only a backdated discontinue has anything to review.
+  const shownLogs = direction === 'discontinue' && isPast ? affectedLogs : [];
 
   function requestClose() {
     if (!saving) onClose();
@@ -977,16 +1059,33 @@ function StatusChangeSheet({
 
   async function handleSubmit() {
     setFormError(null);
+    if (!effectiveDay || isFutureLocalDate(effectiveDay)) {
+      setFormError("The date can't be in the future.");
+      return;
+    }
     setSaving(true);
     try {
-      if (direction === 'discontinue') await deactivateMedication(medication.id, reason, comment);
-      else await activateMedication(medication.id, reason, comment);
-      onSaved();
+      if (direction === 'discontinue') await deactivateMedication(medication.id, reason, comment, effectiveDay);
+      else await activateMedication(medication.id, reason, comment, effectiveDay);
     } catch (e) {
       setFormError(e instanceof Error ? e.message : 'Something went wrong');
-    } finally {
       setSaving(false);
+      return;
     }
+    // The status change is committed. If applying the review fails, keep it
+    // and say so instead of pretending nothing happened.
+    if (shownLogs.length > 0) {
+      try {
+        await applyAffectedLogActions(shownLogs.map((l) => ({ logId: l.id, action: choices[l.id] ?? 'keep' })));
+      } catch (e) {
+        Alert.alert(
+          `${medication.name} was discontinued`,
+          `But the dose changes failed: ${e instanceof Error ? e.message : "couldn't update those doses"}`,
+        );
+      }
+    }
+    setSaving(false);
+    onSaved();
   }
 
   return (
@@ -1016,6 +1115,25 @@ function StatusChangeSheet({
           onChange={setReason}
         />
       </View>
+      <DateField
+        label={direction === 'discontinue' ? 'Last day taking it' : 'First day taking it again'}
+        value={effectiveDay}
+        onChange={(iso) => {
+          setEffectiveDay(iso);
+          setChoices({});
+        }}
+        maximumDate={new Date()}
+        minimumDate={direction === 'discontinue' && medication.start_date ? new Date(`${medication.start_date}T00:00:00`) : undefined}
+      />
+      {shownLogs.length > 0 ? (
+        <AffectedDosesReview
+          logs={shownLogs}
+          choices={choices}
+          onChange={setChoices}
+          inventoryUnit={medication.inventory_unit}
+          inventoryEnabled={medication.inventory_enabled}
+        />
+      ) : null}
       <Field
         label="Comment (optional)"
         className="min-h-20"

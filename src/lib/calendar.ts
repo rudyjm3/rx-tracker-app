@@ -3,19 +3,24 @@
 // group-bucketed day-detail view with planned required/non-required
 // counts. This app doesn't write finalized "missed" logs, so buildDayDetails
 // synthesizes a missed slot for every required dose still unlogged past its
-// grace period (same approach as lib/export.ts), and medsForDate below uses each medication's current `active` flag
-// rather than replaying status-event history — a deliberate
-// simplification (the calendar spec's planned counts are explicitly not
-// adjusted for one-off skips or pauses, so there's no need for the web
-// app's fuller wasActiveOnDate/historicallyActiveMedications replay here).
+// grace period (same approach as lib/export.ts). Which medications were in
+// use on a past day is decided by replaying their status events (a backdated
+// discontinue keeps the medication on the calendar through its last day), and
+// each day shows the dose that applied on it (doseAtDate), both ports of the
+// web calendar. A medication with no status events falls back to its current
+// `active` flag.
+import { doseAtDate, groupDoseChangesByMedication } from "@/lib/dose-at-date";
 import type { CalendarLogRow } from "@/lib/dose-logs";
+import { wasActiveOnLocalDate } from "@/lib/medication-days";
 import { generateDaySlots, slotDueTime, type DaySlot } from "@/lib/schedule";
 import { daysUntilRunout, formatLate, localDateString, minutesLate, to12h, type GroupDoseOverride } from "@/lib/utils";
 import type {
   DoseLogStatus,
   Medication,
   MedicationGroup,
+  MedicationDoseChange,
   MedicationGroupMember,
+  MedicationStatusEvent,
 } from "@/lib/types/medications";
 
 function addDays(date: string, days: number): string {
@@ -339,7 +344,33 @@ export function buildDayDetails(
   medications: Medication[],
   groups: MedicationGroup[],
   groupMembers: Pick<MedicationGroupMember, "group_id" | "medication_id" | "quantity_per_dose">[],
+  // Status events and the COMPLETE dose-change history for these medications
+  // (not date-bounded), so past days use the status and dose of that day.
+  statusEvents: MedicationStatusEvent[] = [],
+  doseChanges: MedicationDoseChange[] = [],
 ): Record<string, CalendarDayDetail> {
+  const eventsByMed = new Map<string, MedicationStatusEvent[]>();
+  for (const e of statusEvents) {
+    const list = eventsByMed.get(e.medication_id);
+    if (list) list.push(e);
+    else eventsByMed.set(e.medication_id, [e]);
+  }
+  const changesByMed = groupDoseChangesByMedication(doseChanges);
+  // Future dates have no history to replay and take the current flag, as do
+  // medications that never recorded a status event.
+  const activeOn = (m: Medication, date: string): boolean => {
+    const events = eventsByMed.get(m.id);
+    if (date > todayDate || !events || events.length === 0) return m.active;
+    return wasActiveOnLocalDate(events, date);
+  };
+  const doseOn = <M extends { dose: string | null; dose_amount: number | null; dose_unit: string | null }>(
+    medicationId: string,
+    m: M,
+    date: string,
+  ): M => {
+    const list = changesByMed.get(medicationId);
+    return list ? doseAtDate(m, list, date) : m;
+  };
   const groupIdByMedTime = new Map<string, string>();
   for (const med of medications) {
     for (const st of med.medication_schedule_times ?? []) {
@@ -382,20 +413,23 @@ export function buildDayDetails(
     return (memberIdsByGroup.get(groupId) ?? [])
       .filter((id) => !loggedIds.has(id))
       .map((id) => medsById.get(id))
-      .filter((m): m is NonNullable<typeof m> => !!m && m.as_needed && m.active)
+      .filter((m): m is NonNullable<typeof m> => !!m && m.as_needed && activeOn(m, date))
       .filter(
         (m) =>
           (!m.start_date || date >= m.start_date) &&
           (!m.end_date || date <= m.end_date) &&
           date >= m.created_at.slice(0, 10),
       )
-      .map((m) => ({
-        medicationId: m.id,
-        name: m.name,
-        dose: m.dose,
-        dose_amount: m.dose_amount,
-        dose_unit: m.dose_unit,
-      }));
+      .map((m) => {
+        const dose = doseOn(m.id, m, date);
+        return {
+          medicationId: m.id,
+          name: m.name,
+          dose: dose.dose,
+          dose_amount: dose.dose_amount,
+          dose_unit: dose.dose_unit,
+        };
+      });
   }
 
   // Run-out projection: today + whole days of supply left. Already-empty
@@ -498,12 +532,13 @@ export function buildDayDetails(
 
     let med = day.medications.find((m) => m.medicationId === log.medication_id);
     if (!med) {
+      const loggedDose = doseOn(log.medication_id, log.medications, date);
       med = {
         medicationId: log.medication_id,
         name: log.medications.name,
-        dose: log.medications.dose,
-        dose_amount: log.medications.dose_amount,
-        dose_unit: log.medications.dose_unit,
+        dose: loggedDose.dose,
+        dose_amount: loggedDose.dose_amount,
+        dose_unit: loggedDose.dose_unit,
         total: 0,
         taken: 0,
         late: 0,
@@ -628,28 +663,33 @@ export function buildDayDetails(
       day.pendingUngroupedAsNeeded = medications
         .filter(
           (m) =>
-            m.active &&
+            activeOn(m, date) &&
             m.as_needed &&
             !groupedMedicationIds.has(m.id) &&
             (!m.start_date || date >= m.start_date) &&
             (!m.end_date || date <= m.end_date) &&
             date >= m.created_at.slice(0, 10),
         )
-        .map((m) => ({
-          medicationId: m.id,
-          name: m.name,
-          dose: m.dose,
-          dose_amount: m.dose_amount,
-          dose_unit: m.dose_unit,
-          alreadyLogged: loggedIds.has(m.id),
-        }));
+        .map((m) => {
+          const dose = doseOn(m.id, m, date);
+          return {
+            medicationId: m.id,
+            name: m.name,
+            dose: dose.dose,
+            dose_amount: dose.dose_amount,
+            dose_unit: dose.dose_unit,
+            alreadyLogged: loggedIds.has(m.id),
+          };
+        });
     }
 
     // A medication with a null start_date has no explicit lower bound in
     // generateDaySlots, so without this it would report planned doses for
     // every date back to month zero — including dates before it even
     // existed. Fall back to its creation date as the effective start.
-    const medsForDate = medications.filter((m) => m.active && date >= (m.start_date ?? m.created_at.slice(0, 10)));
+    const medsForDate = medications
+      .filter((m) => activeOn(m, date) && date >= (m.start_date ?? m.created_at.slice(0, 10)))
+      .map((m) => doseOn(m.id, m, date));
     const slots = generateDaySlots(date, medsForDate, groups, groupMembers, [], [], {
       ignoreDashboardVisibility: true,
     });
@@ -734,13 +774,16 @@ export function buildDayDetails(
 
     day.endingMedications = medications
       .filter((m) => m.end_date === date)
-      .map((m) => ({
-        medicationId: m.id,
-        name: m.name,
-        dose: m.dose,
-        dose_amount: m.dose_amount,
-        dose_unit: m.dose_unit,
-      }));
+      .map((m) => {
+        const dose = doseOn(m.id, m, date);
+        return {
+          medicationId: m.id,
+          name: m.name,
+          dose: dose.dose,
+          dose_amount: dose.dose_amount,
+          dose_unit: dose.dose_unit,
+        };
+      });
 
     // Future dates plan every slot. Today plans only what's still
     // unlogged — per medication, the earliest slots are treated as already

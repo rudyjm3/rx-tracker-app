@@ -92,3 +92,55 @@ export function activeDaysOnMedication(
   }
   return total;
 }
+
+// ── Calendar-day replay ─────────────────────────────────────────────
+// Port of rx-tracker-web's wasActiveOnLocalDate (lib/medication-days.ts).
+
+function localDateOf(timestamp: string): string {
+  if (!timestamp.includes("T")) return timestamp.slice(0, 10);
+  const d = new Date(timestamp);
+  if (Number.isNaN(d.getTime())) return timestamp.slice(0, 10);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+function nextLocalDate(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  const next = new Date(y, m - 1, d + 1);
+  const mm = String(next.getMonth() + 1).padStart(2, "0");
+  const dd = String(next.getDate()).padStart(2, "0");
+  return `${next.getFullYear()}-${mm}-${dd}`;
+}
+
+// A backdated "last day taking it" is stored as 23:59:59 local that day. Only
+// that end-of-day stamp means "still active through this day"; a discontinue
+// stamped at an actual moment (today, now) stops the medication on that day.
+function isEndOfLocalDay(timestamp: string): boolean {
+  if (!timestamp.includes("T")) return false;
+  const d = new Date(timestamp);
+  return !Number.isNaN(d.getTime()) && d.getHours() === 23 && d.getMinutes() === 59 && d.getSeconds() === 59;
+}
+
+// The first local date on which a status event's new state applies.
+function effectiveFromDate(e: MedicationStatusEventLike): string {
+  const day = localDateOf(e.event_at);
+  return e.event === "discontinued" && isEndOfLocalDay(e.event_at) ? nextLocalDate(day) : day;
+}
+
+/**
+ * Whether one medication's status events leave it active on a local calendar
+ * `date` (YYYY-MM-DD). Replays events in order; the latest event whose effect
+ * has started by `date` decides. No such event means the default state
+ * (active). `events` must all belong to the same medication.
+ */
+export function wasActiveOnLocalDate(events: MedicationStatusEventLike[], date: string): boolean {
+  const sorted = events
+    .filter((e) => e.event === "discontinued" || e.event === "resumed")
+    .sort((a, b) => a.event_at.localeCompare(b.event_at));
+  let active = true;
+  for (const e of sorted) {
+    if (effectiveFromDate(e) <= date) active = e.event !== "discontinued";
+  }
+  return active;
+}

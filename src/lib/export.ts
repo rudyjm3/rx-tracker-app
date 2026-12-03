@@ -16,7 +16,7 @@ import { getProfileAllergies } from "@/lib/allergies";
 import { getMissedGraceMinutes, getMoodChartScheme, type MoodChartScheme } from "@/lib/app-settings";
 import { getCalendarLogs, type CalendarLogRow } from "@/lib/dose-logs";
 import { getDoseHistory } from "@/lib/medications";
-import { wasActiveDuring } from "@/lib/medication-days";
+import { wasActiveDuring, wasActiveOnLocalDate } from "@/lib/medication-days";
 import { medicationTracksMood, medicationTracksPain, type WellbeingMetric } from "@/lib/pain-mood";
 import { generateDaySlots, slotDueTime } from "@/lib/schedule";
 import { getSideEffects } from "@/lib/side-effects";
@@ -158,18 +158,23 @@ interface ReportSlot {
 
 // See the header comment: regenerates each date's required slots for
 // currently-active medications and reclassifies past-due pending slots as
-// missed. Uses each medication's current `active` flag rather than
-// replaying status history, matching lib/calendar.ts's simplification.
+// missed. A medication that was discontinued for part of the period (and
+// resumed since) produces slots only on the days it was in use, replayed
+// from its status events like the calendar does; with no events it falls
+// back to its current `active` flag.
 function reportSlotsForDate(
   date: string,
   medications: Medication[],
   logs: CalendarLogRow[],
   now: number,
   graceMinutes: number,
+  statusEventsByMed: Map<string, { event: string; event_at: string }[]>,
 ): ReportSlot[] {
-  const medsForDate = medications.filter(
-    (m) => m.active && !m.as_needed && date >= (m.start_date ?? m.created_at.slice(0, 10)),
-  );
+  const medsForDate = medications.filter((m) => {
+    if (m.as_needed || date < (m.start_date ?? m.created_at.slice(0, 10))) return false;
+    const events = statusEventsByMed.get(m.id);
+    return events && events.length > 0 ? wasActiveOnLocalDate(events, date) : m.active;
+  });
   if (medsForDate.length === 0) return [];
   const dayLogs = logs.filter((l) => l.scheduled_for_date === date);
   const slots = generateDaySlots(date, medsForDate, [], [], dayLogs, [], { ignoreDashboardVisibility: true });
@@ -384,11 +389,19 @@ export async function buildReportData(options: ReportOptions): Promise<ReportDat
     )
     .sort((a, b) => b.at.localeCompare(a.at));
 
+  const statusEventsByMed = new Map(
+    medications.map((m) => [
+      m.id,
+      (doseHistoryByMed.get(m.id) ?? [])
+        .filter((e): e is Extract<DoseHistoryEntry, { type: "status_event" }> => e.type === "status_event")
+        .map((e) => e.data),
+    ]),
+  );
   const now = Date.now();
   const activeRequiredMeds = medications.filter((m) => m.active && !m.as_needed);
   const reportDates = datesInRange(startDate, endDate).filter((d) => d <= localDateString());
   const resolvedSlots = reportDates
-    .flatMap((date) => reportSlotsForDate(date, activeRequiredMeds, logs, now, graceMinutes))
+    .flatMap((date) => reportSlotsForDate(date, activeRequiredMeds, logs, now, graceMinutes, statusEventsByMed))
     .filter((s): s is ReportSlot & { status: DoseLogStatus } => s.status !== "pending");
 
   const adherenceEligibleIds = new Set(
