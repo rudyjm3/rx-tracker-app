@@ -32,3 +32,12 @@ export function firstDayEventAt(localDate: string, now: Date = new Date()): stri
 export function isFutureLocalDate(localDate: string, now: Date = new Date()): boolean {
   return localDate > todayLocalDate(now);
 }
+
+/** The local calendar date before `localDate` (YYYY-MM-DD). */
+export function dayBeforeLocalDate(localDate: string): string {
+  const [y, m, d] = parts(localDate);
+  const prev = new Date(y, m, d - 1);
+  const mm = String(prev.getMonth() + 1).padStart(2, "0");
+  const dd = String(prev.getDate()).padStart(2, "0");
+  return `${prev.getFullYear()}-${mm}-${dd}`;
+}

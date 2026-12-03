@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, Alert, Pressable, ScrollView, View } from 'react-native';
 
 import { MedicationWizard } from '@/components/medication-wizard';
@@ -30,7 +30,8 @@ import {
   recordDoseAtTime,
   type DoseFeedback,
 } from '@/lib/dose-logs';
-import { isFutureLocalDate, todayLocalDate } from '@/lib/effective-date';
+import { dayBeforeLocalDate, isFutureLocalDate, todayLocalDate } from '@/lib/effective-date';
+import { isNonSplittableForm } from '@/lib/dose-forms';
 import { adjustQuantity, deleteRefill, getRefillHistory, logRefill, setNextRefillDate, updateRefill } from '@/lib/inventory';
 import {
   activateMedication,
@@ -40,6 +41,7 @@ import {
   getGroupMembers,
   getGroups,
   getMedication,
+  getReplacementLinks,
   updateDoseChangeDate,
   updatePrescribedDose,
   updateStatusEventDate,
@@ -75,6 +77,7 @@ import type {
 import {
   daysUntilRunout,
   formatDate,
+  formatMedicationNameDose,
   localDateFromTimestamp,
   suggestNextRefillDate,
   localDateString,
@@ -82,6 +85,7 @@ import {
   to12h,
   type GroupDoseOverride,
 } from '@/lib/utils';
+import type { ReplacementLinks } from '@/lib/medications';
 
 const TIME_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -109,7 +113,12 @@ const DISCONTINUE_REASONS = ["End of regimen", "Dose change", "Side effects", "D
 const RESUME_REASONS = ["Doctor's orders", "Symptoms returned", "Retrying", "Restarting regimen", "Other"] as const;
 
 export default function MedicationDetailScreen() {
-  const { id, action, date: actionDate } = useLocalSearchParams<{ id: string; action?: string; date?: string }>();
+  const { id, action, date: actionDate, reason: actionReason } = useLocalSearchParams<{
+    id: string;
+    action?: string;
+    date?: string;
+    reason?: string;
+  }>();
   const [medication, setMedication] = useState<Medication | null>(null);
   const [refillHistory, setRefillHistory] = useState<MedicationRefill[]>([]);
   const [doseHistory, setDoseHistory] = useState<DoseHistoryEntry[]>([]);
@@ -124,6 +133,11 @@ export default function MedicationDetailScreen() {
   const [notesOpen, setNotesOpen] = useState(false);
   const [statusSheetDirection, setStatusSheetDirection] = useState<'discontinue' | 'resume' | null>(null);
   const [updateDoseOpen, setUpdateDoseOpen] = useState(false);
+  const [links, setLinks] = useState<ReplacementLinks | null>(null);
+  // Starting values for the discontinue sheet (e.g. reason "Dose change" and
+  // the day before a replacement started), from a deep link or a notice.
+  const [statusInit, setStatusInit] = useState<{ reason?: string; day?: string } | null>(null);
+  const [refillRedirectDismissed, setRefillRedirectDismissed] = useState(false);
 
   // Lets the medications list's quick-actions menu jump straight into a
   // specific sheet (?action=logDose etc.) instead of just landing on this
@@ -163,6 +177,12 @@ export default function MedicationDetailScreen() {
         break;
       case 'discontinue':
       case 'resume':
+        if (action === 'discontinue') {
+          setStatusInit({
+            reason: actionReason,
+            day: actionDate && DATE_RE.test(actionDate) ? actionDate : undefined,
+          });
+        }
         setStatusSheetDirection(action);
         break;
     }
@@ -177,6 +197,12 @@ export default function MedicationDetailScreen() {
       setRefillHistory(med.inventory_enabled ? await getRefillHistory(id) : []);
       setDoseHistory(await getDoseHistory(id));
       setGroupDoseOverrides((await getGroupDoseOverridesByMedication(med.profile_id)).get(id) ?? []);
+      // Replacement links are a nicety: a failure here must not hide the screen.
+      try {
+        setLinks(await getReplacementLinks(med));
+      } catch {
+        setLinks(null);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load medication');
     } finally {
@@ -258,6 +284,61 @@ export default function MedicationDetailScreen() {
           ) : null}
         </View>
       </View>
+
+      {links?.replaces ? (
+        <Card flat className="gap-1">
+          <Text className="text-sm">
+            Replaces {formatMedicationNameDose(links.replaces.medication)}
+            {links.replaces.endedOn
+              ? `, ended ${formatDate(links.replaces.endedOn)}${links.replaces.endReason ? ` (${links.replaces.endReason})` : ''}`
+              : ', which is still active'}
+          </Text>
+          {links.replaces.medication.active ? (
+            <Button
+              label="End the old medication"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: '/medications/[id]',
+                  params: {
+                    id: links.replaces!.medication.id,
+                    action: 'discontinue',
+                    reason: 'Dose change',
+                    date: dayBeforeLocalDate(medication.start_date ?? localDateString()),
+                  },
+                })
+              }
+            />
+          ) : null}
+        </Card>
+      ) : null}
+      {links?.replacedBy ? (
+        <Card flat className="gap-1">
+          <Text className="text-sm">
+            Replaced by {formatMedicationNameDose(links.replacedBy)}
+            {links.replacedBy.start_date ? `, started ${formatDate(links.replacedBy.start_date)}` : ''}
+            {medication.active ? ', but this one is still active' : ''}
+          </Text>
+          <Button
+            label={`Open ${links.replacedBy.name}`}
+            variant="secondary"
+            onPress={() => router.push({ pathname: '/medications/[id]', params: { id: links.replacedBy!.id } })}
+          />
+          {medication.active ? (
+            <Button
+              label="Discontinue this one"
+              variant="secondary"
+              onPress={() => {
+                setStatusInit({
+                  reason: 'Dose change',
+                  day: dayBeforeLocalDate(links.replacedBy!.start_date ?? localDateString()),
+                });
+                setStatusSheetDirection('discontinue');
+              }}
+            />
+          ) : null}
+        </Card>
+      ) : null}
 
       <Card flat className="gap-3">
         <DetailRow label="Type" value={MEDICATION_TYPE_LABELS[medication.medication_type]} />
@@ -355,14 +436,41 @@ export default function MedicationDetailScreen() {
         />
       ) : null}
 
-      {hasInventory && refillSheetMode ? (
+      {hasInventory && refillSheetMode === 'refill' && links?.replacedBy && !refillRedirectDismissed ? (
+        <FormSheet
+          title="Log it on the new medication?"
+          subtitle={`This medication was replaced by ${formatMedicationNameDose(links.replacedBy)}. A refill for the new strength belongs there.`}
+          onClose={() => setRefillSheetMode(null)}
+          footer={
+            <>
+              <Button label="Log it here anyway" variant="secondary" className="flex-1" onPress={() => setRefillRedirectDismissed(true)} />
+              <Button
+                label={`Log on ${links.replacedBy.name}`}
+                className="flex-1"
+                onPress={() => {
+                  const target = links.replacedBy!.id;
+                  setRefillSheetMode(null);
+                  router.push({ pathname: '/medications/[id]', params: { id: target, action: 'refill' } });
+                }}
+              />
+            </>
+          }>
+          <Text muted className="text-sm">
+            Logging it on the old record would add pills to a medication you have stopped.
+          </Text>
+        </FormSheet>
+      ) : hasInventory && refillSheetMode ? (
         <RefillSheet
           mode={refillSheetMode}
           medication={medication}
           groupDoseOverrides={groupDoseOverrides}
-          onClose={() => setRefillSheetMode(null)}
+          onClose={() => {
+            setRefillSheetMode(null);
+            setRefillRedirectDismissed(false);
+          }}
           onSaved={async () => {
             setRefillSheetMode(null);
+            setRefillRedirectDismissed(false);
             await load();
           }}
         />
@@ -388,9 +496,15 @@ export default function MedicationDetailScreen() {
         <StatusChangeSheet
           direction={statusSheetDirection}
           medication={medication}
-          onClose={() => setStatusSheetDirection(null)}
+          initialReason={statusInit?.reason}
+          initialDay={statusInit?.day}
+          onClose={() => {
+            setStatusSheetDirection(null);
+            setStatusInit(null);
+          }}
           onSaved={async () => {
             setStatusSheetDirection(null);
+            setStatusInit(null);
             resyncIfRemindersEnabled();
             await load();
           }}
@@ -404,6 +518,10 @@ export default function MedicationDetailScreen() {
           onSaved={async () => {
             setUpdateDoseOpen(false);
             await load();
+          }}
+          onStartNew={(doseAmount, doseUnit) => {
+            setUpdateDoseOpen(false);
+            router.push({ pathname: '/medications/new', params: { replaces: medication.id, doseAmount, doseUnit } });
           }}
         />
       ) : null}
@@ -944,11 +1062,15 @@ function UpdatePrescribedDoseSheet({
   medication,
   onClose,
   onSaved,
+  onStartNew,
 }: {
   medication: Medication;
   onClose: () => void;
   onSaved: () => void;
+  /** Open the add-medication screen pre-filled with the new strength. */
+  onStartNew: (doseAmount: string, doseUnit: string) => void;
 }) {
+  const [askingBottle, setAskingBottle] = useState(false);
   const [amount, setAmount] = useState(medication.dose_amount != null ? String(medication.dose_amount) : '');
   const [unit, setUnit] = useState(medication.dose_unit ?? '');
   const [reason, setReason] = useState('');
@@ -967,6 +1089,22 @@ function UpdatePrescribedDoseSheet({
       setFormError('New dose amount must be greater than zero.');
       return;
     }
+    // A different strength may be a new bottle: capsules and patches can't be
+    // split, so they go straight to a new medication; other forms ask first.
+    const strengthChanged =
+      amountValue !== Number(medication.dose_amount ?? NaN) || unit.trim() !== (medication.dose_unit ?? '').trim();
+    if (strengthChanged && isNonSplittableForm(medication.dose_form)) {
+      onStartNew(String(amountValue), unit.trim());
+      return;
+    }
+    if (strengthChanged && !askingBottle) {
+      setAskingBottle(true);
+      return;
+    }
+    await saveSameBottle(amountValue);
+  }
+
+  async function saveSameBottle(amountValue: number) {
     setSaving(true);
     try {
       await updatePrescribedDose(medication.id, amountValue, unit, reason.trim(), startsOn);
@@ -975,6 +1113,39 @@ function UpdatePrescribedDoseSheet({
       setFormError(e instanceof Error ? e.message : "Couldn't update prescribed dose");
       setSaving(false);
     }
+  }
+
+  if (askingBottle) {
+    return (
+      <FormSheet
+        title="New bottle or same pills?"
+        subtitle={`${medication.name} is changing to ${amount} ${unit}.`.trim()}
+        onClose={onClose}
+        error={formError}
+        footer={
+          <>
+            <Button label="Back" variant="ghost" className="flex-1" onPress={() => setAskingBottle(false)} disabled={saving} />
+            <Button
+              label="Same pills"
+              variant="secondary"
+              className="flex-1"
+              loading={saving}
+              onPress={() => saveSameBottle(Number(amount))}
+            />
+            <Button
+              label="New bottle or strength"
+              className="flex-1"
+              disabled={saving}
+              onPress={() => onStartNew(String(Number(amount)), unit.trim())}
+            />
+          </>
+        }>
+        <Text muted className="text-sm">
+          A new bottle or strength starts as a new medication, pre-filled from this one, so its refills and count stay separate.
+          Same pills keeps this record and saves the dose change.
+        </Text>
+      </FormSheet>
+    );
   }
 
   return (
@@ -1014,18 +1185,24 @@ function UpdatePrescribedDoseSheet({
 function StatusChangeSheet({
   direction,
   medication,
+  initialReason,
+  initialDay,
   onClose,
   onSaved,
 }: {
   direction: 'discontinue' | 'resume';
   medication: Medication;
+  initialReason?: string;
+  initialDay?: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const reasons = direction === 'discontinue' ? DISCONTINUE_REASONS : RESUME_REASONS;
-  const [reason, setReason] = useState<string>(reasons[0]);
+  const reasons: readonly string[] = direction === 'discontinue' ? DISCONTINUE_REASONS : RESUME_REASONS;
+  const [reason, setReason] = useState<string>(initialReason && reasons.includes(initialReason) ? initialReason : reasons[0]);
   const [comment, setComment] = useState('');
-  const [effectiveDay, setEffectiveDay] = useState(todayLocalDate());
+  const [effectiveDay, setEffectiveDay] = useState(
+    initialDay && !isFutureLocalDate(initialDay) ? initialDay : todayLocalDate(),
+  );
   const [affectedLogs, setAffectedLogs] = useState<DoseLog[]>([]);
   const [choices, setChoices] = useState<AffectedChoices>({});
   const [saving, setSaving] = useState(false);

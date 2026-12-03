@@ -28,6 +28,8 @@ export interface Medication {
   dose_form: string | null;
   // Exact DailyMed SPL set id matching this strength; null if never matched.
   dailymed_setid: string | null;
+  /** The medication this one was started to replace (new bottle/strength). */
+  replaces_medication_id: string | null;
   instructions: string;
   schedule_mode: ScheduleMode;
   interval_hours: number | null;

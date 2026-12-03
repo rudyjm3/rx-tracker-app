@@ -3,7 +3,7 @@
 // management comes later.
 import { firstDayEventAt, lastDayEventAt } from "@/lib/effective-date";
 import { supabase } from "@/lib/supabase/client";
-import type { GroupDoseOverride } from "@/lib/utils";
+import { localDateFromTimestamp, type GroupDoseOverride } from "@/lib/utils";
 import type {
   DoseHistoryEntry,
   FeedbackType,
@@ -283,6 +283,60 @@ export async function updateStatusEventDate(
     p_event_at: at ?? new Date().toISOString(),
   });
   if (error) throw error;
+}
+
+// ── Replacement links (new bottle / strength) ───────────────────────
+
+/** Points a newly created medication at the one it replaces. */
+export async function linkReplacement(newMedicationId: string, replacedMedicationId: string): Promise<void> {
+  const { error } = await supabase
+    .from("medications")
+    .update({ replaces_medication_id: replacedMedicationId })
+    .eq("id", newMedicationId);
+  if (error) throw error;
+}
+
+export interface ReplacementLinks {
+  /** The record this one replaces, with when/why it was ended (if it was). */
+  replaces: { medication: Medication; endedOn: string | null; endReason: string | null } | null;
+  /** The record that replaced this one. */
+  replacedBy: Medication | null;
+}
+
+export async function getReplacementLinks(medication: Medication): Promise<ReplacementLinks> {
+  const [replacedResult, successorResult] = await Promise.all([
+    medication.replaces_medication_id
+      ? supabase.from("medications").select("*").eq("id", medication.replaces_medication_id).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    supabase
+      .from("medications")
+      .select("*")
+      .eq("replaces_medication_id", medication.id)
+      .order("created_at", { ascending: false })
+      .limit(1),
+  ]);
+  if (replacedResult.error) throw replacedResult.error;
+  if (successorResult.error) throw successorResult.error;
+
+  let replaces: ReplacementLinks["replaces"] = null;
+  const old = replacedResult.data as Medication | null;
+  if (old) {
+    const { data: events, error } = await supabase
+      .from("medication_status_events")
+      .select("*")
+      .eq("medication_id", old.id)
+      .eq("event", "discontinued")
+      .order("event_at", { ascending: false })
+      .limit(1);
+    if (error) throw error;
+    const last = (events as MedicationStatusEvent[] | null)?.[0];
+    replaces = {
+      medication: old,
+      endedOn: !old.active && last ? localDateFromTimestamp(last.event_at) : null,
+      endReason: !old.active && last ? last.reason || null : null,
+    };
+  }
+  return { replaces, replacedBy: ((successorResult.data as Medication[] | null) ?? [])[0] ?? null };
 }
 
 /**

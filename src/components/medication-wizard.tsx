@@ -131,6 +131,32 @@ function stateFromMedication(med: Medication): WizardFormState {
   };
 }
 
+/**
+ * Create-mode starting point for "Start as a new medication" (a new bottle or
+ * strength of an existing one): everything carries over from the old record
+ * except what belongs to the old bottle — the new strength replaces the old,
+ * the DailyMed match is dropped (it was matched to the old strength), and the
+ * dates, starting quantity and refill date start blank.
+ */
+export interface ReplacingMedication {
+  medication: Medication;
+  doseAmount: string;
+  doseUnit: string;
+}
+
+function stateFromReplaced(r: ReplacingMedication): WizardFormState {
+  return {
+    ...stateFromMedication(r.medication),
+    doseAmount: r.doseAmount,
+    doseUnit: r.doseUnit,
+    dailymedSetId: '',
+    startDate: '',
+    endDate: '',
+    startingQuantity: '',
+    nextRefillDate: '',
+  };
+}
+
 // ── Draft (de)serialisation ────────────────────────────────────────────
 // Drafts use the web wizard's MedicationFormValues shape (ISO dates, string
 // numbers, scheduleTimes) so either client can resume the other's draft.
@@ -314,6 +340,7 @@ export function MedicationWizard({
   mode,
   medication,
   draft,
+  replacing,
   onCancel,
   onSaved,
 }: {
@@ -321,6 +348,8 @@ export function MedicationWizard({
   medication?: Medication;
   /** Create mode: a saved draft to resume. */
   draft?: ParsedDraft<DraftFormData> | null;
+  /** Create mode: start pre-filled from the medication this one replaces. */
+  replacing?: ReplacingMedication | null;
   onCancel: () => void;
   /** Called with the saved medication's id. */
   onSaved: (id: string) => void;
@@ -337,6 +366,10 @@ export function MedicationWizard({
     if (draft) {
       const clamp = (n: number) => Math.min(Math.max(Math.round(n) || 1, 1), STEP_LABELS.length);
       return { form: fromDraftData(draft.formData), step: clamp(draft.currentStep), furthest: clamp(draft.furthestStep) };
+    }
+    if (replacing) {
+      // Pre-filled from a saved medication that already passed validation.
+      return { form: stateFromReplaced(replacing), step: 1, furthest: STEP_LABELS.length };
     }
     return { form: initialState, step: 1, furthest: 1 };
   });
@@ -368,15 +401,18 @@ export function MedicationWizard({
       try {
         const [groupList, members] = await Promise.all([
           getGroups(profileId),
-          mode === 'edit' ? getGroupMembers() : Promise.resolve([]),
+          mode === 'edit' || replacing ? getGroupMembers() : Promise.resolve([]),
         ]);
         if (cancelled) return;
         setGroups(groupList);
-        if (mode === 'edit' && medication) {
+        // The medication whose group membership seeds the picker: the one
+        // being edited, or the one this new record replaces.
+        const groupSource = mode === 'edit' ? medication : replacing?.medication;
+        if (groupSource) {
           const current = members.find(
-            (m) => m.medication_id === medication.id && groupList.some((g) => g.id === m.group_id),
+            (m) => m.medication_id === groupSource.id && groupList.some((g) => g.id === m.group_id),
           )?.group_id;
-          setOriginalGroupId(current ?? '');
+          if (mode === 'edit') setOriginalGroupId(current ?? '');
           if (current) setForm((prev) => ({ ...prev, groupId: current }));
         }
       } catch {
@@ -386,7 +422,7 @@ export function MedicationWizard({
     return () => {
       cancelled = true;
     };
-  }, [mode, medication, profileId]);
+  }, [mode, medication, replacing, profileId]);
 
   // ── Drafts (create mode) ────────────────────────────────────────────
   const draftIdRef = useRef<string | undefined>(draft?.id);
@@ -858,6 +894,12 @@ export function MedicationWizard({
   return (
     <Screen edges={['left', 'right', 'bottom']} keyboardShouldPersistTaps="handled">
       <ScreenTitle>{mode === 'edit' ? 'Edit medication' : 'New medication'}</ScreenTitle>
+      {mode === 'create' && replacing ? (
+        <Text muted className="text-xs">
+          Starting as a new medication to replace {replacing.medication.name}. The details are copied over — check them, then
+          set the start date and the quantity in the new bottle.
+        </Text>
+      ) : null}
 
       <WizardStepper labels={STEP_LABELS} step={step} furthestStep={furthestStep} onSelect={handleStepSelect} />
 
