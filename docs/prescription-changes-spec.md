@@ -1,6 +1,17 @@
-# Prescription changes: dated changes, new-bottle dose changes, leftovers
+# Prescription changes, dated history, and a slimmer missed-dose report
 
-Status: proposal, not started (revised 2026-12-03 after design feedback). Applies to both **rx-tracker-web** (owns the database migrations) and **rx-tracker-app** (this repo). The two clients share one Supabase database and keep their `lib/` code in sync by hand.
+Status: agreed design, ready to build (revised 2026-12-03). Applies to both **rx-tracker-web** (owns the database migrations) and **rx-tracker-app** (this repo). The two clients share one Supabase database and keep their `lib/` code in sync by hand.
+
+Three tracks, in the order they should be built:
+
+| Track | What | Size |
+|---|---|---|
+| **R** | Slim "missed and skipped" section of the doctor report (counts plus date ranges per medication). Independent of everything else. | S |
+| **1** | Dated discontinue and dated dose change; edit existing dates; dose-on-the-day in history and reports; affected-doses review; app calendar parity. | M |
+| **2** | New-bottle dose changes: a question in the existing dose-change flow that starts a new, linked medication. | S–M |
+| *3 (optional, later)* | Split-leftover helper; chain-aware history/trends. | |
+
+---
 
 ## 1. Problem
 
@@ -9,8 +20,9 @@ A doctor changes a prescription and the app can't represent it faithfully:
 - **Atomoxetine 10 mg to 18 mg, new bottle.** The 10 mg capsules can't make an 18 mg dose, so the leftover is unusable. The pickup was logged as an ordinary refill on the old record and mixed into the old count.
 - **Methylphenidate stopped the same day.** "Discontinue Use" is stamped with the moment you tap it, so reports show it in use until then.
 - **Risperidone 2 mg to 1 mg** (common case). The 2 mg tablets are cut in half until a 1 mg bottle is called in.
+- **The doctor report's missed-dose list** is one row per dose with a single global cap, so it is long, and one noisy medication can hide the others.
 
-Root cause: one pill count per medication record, where "1 unit" silently means whatever strength is set, and every change takes effect at the instant it is saved. There is also no way to record a planned change (the doctor calls in a new dose today; it starts later; the pickup happens in between).
+Root cause for the first three: one pill count per medication record, where "1 unit" silently means whatever strength is set, and every change takes effect at the instant it is saved.
 
 ### What exists today (verified in code and schema)
 
@@ -20,56 +32,80 @@ Root cause: one pill count per medication record, where "1 unit" silently means 
 | `update_prescribed_dose(...)` | Inserts `medication_dose_changes` with `changed_at` defaulting to `now()`. Does not touch `quantity_per_dose`. |
 | `update_medication` (full Edit) | Also inserts a `medication_dose_changes` row when the strength changes (stamped now). |
 | Discontinue reasons (app) | "End of regimen", "Side effects", "Doctor's orders", "Other". No "Dose change". |
-| `medications.start_date` / `end_date` | Exist. The calendar and schedule respect them. An `end_date` ends a medication naturally, with **no reason recorded** and not treated as "discontinued" in reports. |
 | Linking between medication records | None. No indication/purpose field either. |
 | Tables that point at `medication_id` | 13: schedule times, dose logs, postpones, refills, inventory transactions, side effects, dose changes, status events, group members, notes, standalone pain/mood logs, user notifications, low-supply dismissals. |
-| Inventory | One counter, `medications.current_quantity`. Refill rows carry `entry_type`, `pills_on_hand`, and two unused columns `started_using_at` and `carryover_quantity`. |
-| `quantity_per_dose` | Numeric (fractions work) at three levels: `medications`, `medication_schedule_times` (non-group rows) and `medication_group_members` (group override). Runout math and low-supply alerts honor all three. |
-| `record_dose` and friends | Never clamp: `current_quantity` can go negative. |
+| Inventory | One counter, `medications.current_quantity`; "Adjust Quantity" and refill edit/delete exist. Refill rows have unused `started_using_at` / `carryover_quantity` columns. |
+| `quantity_per_dose` | Numeric (fractions work) at three levels: `medications`, `medication_schedule_times` (non-group rows) and `medication_group_members` (group override). |
 | Dose logs | Store only `medication_id`; history screens read the medication's **current** dose. |
 | Calendar | **Web** replays status events (`wasActiveOnDate`, `historicallyActiveMedications` in `lib/calendar.ts`). **App** uses the current `active` flag only (documented simplification in `src/lib/calendar.ts`). |
-| Reports (`export.ts`, `medication-days.ts`) | Replay status events, day granularity, local time. A discontinue event's own day counts as active (inclusive). |
-| Forms | `dose_form` is tablet, capsule, liquid, inhaler, injection, patch, drops or other (`src/lib/dose-forms.ts`). |
+| Reports | Replay status events, day granularity, local time. A discontinue event's own day counts as active (inclusive). |
+| Missed-dose report section | App: `src/lib/export.ts` (`MISSED_DOSE_DISPLAY_CAP = 25`, `missedDoseDetail`, `missedDoseDetailTotal`), `src/lib/report-html.ts`, `src/components/export/report-summary.tsx`. Web: `components/export/ExportClient.tsx`, `DoctorVisitReportPdf.tsx`, `lib/dose-logs.ts` (`getMissedDoseLogsInRange`). One row per dose, missed and skipped mixed, newest first, 25 rows total, then "+ N additional (full list available in app)". |
 
 ## 2. Design decisions (agreed)
 
-1. **A new-bottle dose change is a new linked record, not an edit.** The old record ends with a reason ("Dose change") and a last day; the new record starts on a start date; a link connects them (they are the same therapy). This gives each strength its own count, schedule and history, and leftover stock stays on the old record.
-2. **Planned changes are first class.** Entering a dose change before it takes effect works: the old record gets an end date plus a reason, the new record gets a future start date. The pickup is logged whenever it happens.
-3. **Splitting leftovers stays a same-record change** (tablets and liquids only, never capsules): the strength changes on the same record and units per dose scale (½ tablet), until the new bottle arrives and the new-bottle flow in decision 1 is used.
-4. **The affected-doses review offers Keep, Mark skipped and Delete** (default Keep), with a warning on the last two that it puts pills back in the count.
-
-Trade-off accepted with decision 1: one therapy now spans several records, so adherence, pain/mood trends, side effects and notes are split across them unless the app presents the chain as one. Phase 4 addresses that; earlier phases only show the link.
+1. **The existing "Update prescribed dose" stays as is** for same-bottle changes.
+2. **A new bottle or new strength starts a new medication record.** The existing dose-change flow asks one question; the new-bottle answer takes the user to the add-medication screen, pre-filled from the old record, and then ends the old record (dated, reason "Dose change") and links the two. No bulk "move everything" function.
+3. **Leftover of the old strength stays on the old record.** Nothing special is built; "Adjust Quantity" already lets the user discard it.
+4. **Dated discontinue is the foundation.** Because it can be backdated, the old record can be ended on the correct date after the fact, which also covers most "planned change" cases without future-dated machinery.
+5. **The affected-doses review offers Keep, Mark skipped and Delete** (default Keep). Skipped and Delete carry the warning that they put pills back in the count.
+6. **The missed-dose section of the doctor report shows only counts and date ranges** (Track R).
+7. Trade-off accepted: one therapy can span two records, so adherence and trends are split between them until the optional combined view exists.
 
 ## 3. Goals and non-goals
 
 Goals
-1. Any dose change or discontinue can be recorded **effective on a past date**.
-2. History shows the dose that was prescribed **on the day**, not today's.
-3. A dose change to a new bottle can be entered the day the doctor calls it in (even with a future start date), with the old record ended with a reason and the two records linked.
-4. Leftover stock of the old strength is kept on record, discarded, or (where physically possible) used by splitting.
-5. A refill logged on a medication that has been replaced is questioned before it is saved.
+1. Any dose change or discontinue can be recorded effective on a past date.
+2. History shows the dose prescribed on the day, not today's.
+3. A new-bottle dose change takes a few taps, ends the old record with a reason, and links the two.
+4. A refill logged on a medication that has been replaced is questioned before it is saved.
+5. The doctor report's missed/skipped section stays one or two lines per medication.
 
 Non-goals
-- Several bottles with different strengths drawn from at once.
+- Tracking several bottles with different strengths at once.
+- Future-dated discontinue or dose changes (use the dated discontinue after the fact, or the existing `end_date` from Edit).
 - Medical advice. The app records what the doctor directed and never suggests splitting.
-- A separate "indication" field. The link between records carries the relationship; revisit later if wanted.
-
-## 4. Phasing
-
-Each phase ships independently. Every migration is backward compatible so web and app can update on different days.
-
-| Phase | Contents | Size |
-|---|---|---|
-| **1** | Dated discontinue/resume and dated dose change. Edit existing dates. Dose on the day in history and reports. Affected-doses review. App calendar parity. | M |
-| **2** | **Dose change to a new bottle**: linked successor record, end reason, planned (future) start, leftover handling, moving mis-logged doses and refills. | L |
-| **3** | **Split leftover** option on the same record, with the feasibility check. | S–M |
-| **4** | Chain-aware views: one history, one trend and one adherence picture across linked records. | M |
-
-Phase 1 is the foundation for the rest and fixes the "past 7 days" cleanup on its own. Phase 2 is the flow built for Atomoxetine.
+- A separate "indication" field. The link between records carries the relationship.
 
 ---
 
-## 5. Phase 1: dated changes and the dose on the day
+## 4. Track R: slim missed and skipped section of the doctor report
+
+### 4.1 What the report shows
+
+Section title stays **Missed Dose Detail** (consider renaming to "Missed & Skipped Doses"). A compact table with one row per medication that has at least one missed or skipped dose in the period:
+
+| Medication | Missed | Skipped |
+|---|---|---|
+| Methylphenidate ER 18 mg | 11 doses · Nov 1 – Nov 24 | 2 doses · Nov 8 – Nov 20 |
+| Atomoxetine 18 mg | 2 doses · Nov 23 – Nov 24 | none |
+| Sertraline 50 mg | none | 1 dose · Nov 9 |
+
+Rules
+- **Counts and range only.** Count of doses, then the first and last date of that status. No individual dates, no scheduled times. A single date shows as "1 dose · Nov 9". Missed and skipped are separate columns with their own count and range.
+- **Only medications with a miss or skip appear.** Sorted by missed count (most first), then skipped count.
+- **Short dates.** "Nov 24". The year appears only when the report period crosses a year boundary. (Web's `formatShortDate` includes the year, so this needs a compact formatter.)
+- **Footer line.** "Counts and date ranges only. See the app for every dose." Replaces the old "+ N additional" note.
+- The **global 25-row cap and `MISSED_DOSE_DISPLAY_CAP` are removed**: every medication has at most one row, so the section is bounded by the number of medications.
+- The stat tiles ("Doses missed", "Doses skipped") and the adherence table are unchanged. The per-medication counts must add up to those tiles; add a test that they do.
+- Empty state unchanged: "No missed or skipped doses for this period."
+
+### 4.2 Implementation
+
+- New pure helper `summarizeMissedDoses(rows)` in `lib/` (rows = medication, date, status). Returns `{ medication, missed: { count, first, last } | null, skipped: { count, first, last } | null }[]` sorted as above. Unit tests in web (`node --test lib/*.test.ts`); hand-copy to the app (no app test runner).
+- **App:** in `src/lib/export.ts` replace `missedDoseDetail` / `missedDoseDetailTotal` on `ReportData` with `missedDoseSummary`, built from the existing uncapped `missedDoseDetailAll`; update the print/PDF renderer `src/lib/report-html.ts` and the on-screen preview `src/components/export/report-summary.tsx`.
+- **Web:** in `components/export/ExportClient.tsx` build the summary from `missedDoseDetailAll` (already filtered to the selected medications) and pass it through; update `DoctorVisitReportPdf.tsx`. Check whether web's on-screen `ReportSummary.tsx` shows this section; if it does, update it too.
+- No database change.
+
+### 4.3 Acceptance
+
+- A medication missed three times a day for a week shows as one row: "21 doses · first – last".
+- A period with misses across ten medications is ten short rows, not 25+ dose rows.
+- The section totals equal the "Doses missed" and "Doses skipped" tiles.
+- A report period that crosses a year boundary shows the year on the dates.
+
+---
+
+## 5. Track 1: dated changes and the dose on the day
 
 ### 5.1 Dated discontinue / resume
 
@@ -78,14 +114,14 @@ Database (new migration in rx-tracker-web, e.g. `supabase/migrations/20261204000
 - Replace `set_medication_status` with a version that adds `p_event_at timestamptz default now()`.
   - **Postgres gotcha:** adding a parameter creates a second overload. `DROP FUNCTION set_medication_status(uuid, boolean, text, text, text)` first, create the new one, re-grant execute. Otherwise named-argument calls can become ambiguous.
   - Validation, with clear messages: not in the future (allow a few minutes of clock skew); not before the medication's `start_date` or its latest earlier status event.
-- Discontinue field label: **"Last day taking it"**, default today. Today stores `now()` (current behavior); a past date stores 23:59:59 local that day. Resume label: **"First day taking it again"**, 00:00:00 local. Matches `medication-days.ts`, where the event day counts as active.
-- Add "Dose change" to the discontinue reasons on both clients.
+- Discontinue field label **"Last day taking it"**, default today. Today stores `now()` (current behavior); a past date stores 23:59:59 local that day. Resume label **"First day taking it again"**, 00:00:00 local. Matches `medication-days.ts`, where the event day counts as active.
+- Add **"Dose change"** to the discontinue reasons on both clients.
 - Clients: a `DateField` in `StatusChangeSheet` (app: `src/app/(tabs)/medications/[id].tsx`; web: `DiscontinueModal.tsx`, `ResumeModal.tsx`); also reachable from the medications list action sheet. `deactivateMedication` / `activateMedication` gain an optional `effectiveDate`.
 
 ### 5.2 Dated dose change (same record)
 
 - Replace `update_prescribed_dose` with a version adding `p_changed_at timestamptz default now()` (same drop-and-recreate rule; same future-date and ordering validation).
-- Field label **"Starts on"**, default today. Clients: `UpdatePrescribedDoseModal` (web) and the app's `UpdatePrescribedDoseSheet`.
+- Field label **"Starts on"**, default today. Clients: web `UpdatePrescribedDoseModal`, app `UpdatePrescribedDoseSheet`.
 - The full-Edit path keeps stamping `now()`; correct afterwards with 5.3.
 
 ### 5.3 Edit the date of an existing change
@@ -121,99 +157,56 @@ Replace the app's `m.active && ...` filter (`medsForDate` in `src/lib/calendar.t
 
 ---
 
-## 6. Phase 2: dose change to a new bottle (linked record)
+## 6. Track 2: new-bottle dose changes
 
-### 6.1 Flow (Atomoxetine example)
+### 6.1 The question
 
-Entry points: **Dose changed / new prescription** on the medication detail screen and its list action sheet. (The plain "Update prescribed dose" stays for same-record changes.)
+In the existing **Update prescribed dose** flow, after the user enters a different strength:
 
-1. **New dose.** Strength and unit (prefilled from the old), dose form (prefilled; a capsule cannot be split), and **Starts on** (today, past, or future).
-2. **Old record ends.** "Last day" defaults to the day before the start date (editable); reason is preset to **Dose change** with an optional comment ("Dr. increased dose").
-3. **The old leftover.** "You have {12} capsules of 10 mg on the old record":
-   - **Keep on record** (default): the count stays; the old record is closed, so no low-supply alerts.
-   - **Discard**: adjusts the old count to 0 with the note "Discarded: replaced by 18 mg".
-4. **The new bottle.** "Do you have it yet?"
-   - **Yes, enter count now**: logs the new record's first refill.
-   - **Not yet**: the new record shows **Waiting for pickup** until a refill is logged.
-5. **Carried over automatically** (the user is not re-asked): name, dose form, schedule times and per-time quantities, group membership (the new record takes the old record's slot in the same group, including the group dose override and sort order), profile, medication type, reminders/dashboard/adherence settings, instructions. The DailyMed link is cleared (the strength changed) so the new strength can be matched fresh.
-6. **Linked.** The new record stores `replaces_medication_id`. Both detail screens show the link ("Replaces Atomoxetine 10 mg, ended Nov 20 (Dose change)" and "Replaced by Atomoxetine 18 mg, started Nov 21").
+> **Is this a new bottle or strength, or the same pills you already have?**
+> - **New bottle or strength** → "Start as a new medication"
+> - **Same pills** → existing behavior (saves the dose change as today)
 
-### 6.2 Planned (future-dated) changes
+Capsules, patches and other non-splittable forms skip the question and go straight to the new-medication path (a capsule can't be split).
 
-The doctor calls in a new dose on Tuesday; it starts Friday; the pickup is Thursday.
+### 6.2 Start as a new medication
 
-- **Old record:** `end_date = Thursday`, plus `end_reason` and `end_comment` (new nullable columns on `medications`). It stays active and keeps working until its end date. No job or timer is needed; the existing `end_date` handling already stops its slots.
-- **New record:** `start_date = Friday`, active, with the schedule copied. It does not appear on the dashboard before its start date (verify that the dashboard honors `start_date` the way the calendar does).
-- **Pickup Thursday:** log the refill on the new record. Because the record exists from the day of the call, the pickup is never mistaken for a refill of the old one. As a safety net, logging a refill on a record that has a successor asks "This medication was replaced by Atomoxetine 18 mg. Log it there instead?" with both choices.
-- **When the last day arrives:** the old record is simply past its end date. Decide how it is closed out (see open question 1) so it shows as ended, with its reason, in lists, alerts and the doctor report.
-- **Past or today start:** the old record also gets a dated discontinue event (Phase 1) with reason "Dose change" and `active = false`, so it behaves exactly like any discontinued medication.
+1. Opens the add-medication screen **pre-filled** from the old record: name, dose form, schedule, instructions, profile, medication type, reminder/dashboard/adherence settings, and group (where the screen supports it; otherwise the user adds the group). The strength is the new one. The DailyMed match is not copied (the strength changed).
+2. After the new medication is saved, a second sheet offers to **end the old medication**: last day defaults to the day before the new start date (editable), reason preset to **Dose change**, optional comment. This uses the dated discontinue (Track 1). If the user skips it, the old record stays active and a notice on both screens says so.
+3. The new record stores `replaces_medication_id` pointing at the old one.
+4. Leftover on the old record is kept as is. Nothing special: "Adjust Quantity" lets the user discard it.
 
-### 6.3 Moving mistakes onto the right record (the case from this week)
+### 6.3 Link and safety net
 
-When the start date is in the past, the sheet also shows, from the old record:
-- doses logged on or after the start date (the Phase 1 review list, with a fourth choice **Move to new record**), and
-- refills logged since the start date (choice **Move to new record**).
+- New column `medications.replaces_medication_id uuid references medications(id) on delete set null` (migration in rx-tracker-web, plus `schema.sql` and the shared TypeScript type).
+- Both detail screens show the link: "Replaces Atomoxetine 10 mg, ended Nov 20 (Dose change)" and "Replaced by Atomoxetine 18 mg, started Nov 21".
+- Logging a refill on a record that has a successor asks: "This medication was replaced by Atomoxetine 18 mg. Log it there instead?" with both choices. This prevents the mistake that started this work.
+- Fixing mistakes already logged on the old record uses the existing edit and delete actions and the Track 1 review list; there is no move-to-new-record function.
 
-Rules: a moved taken dose restores the old count and deducts from the new one; a moved refill removes its amount from the old count and adds it to the new one. Everything stays in one transaction. Default is **Keep on old record** for doses (what was actually taken is what was taken), and **Move** for a refill whose date is on or after the start date.
+### 6.4 Acceptance
 
-### 6.4 Database
-
-- `medications`: `replaces_medication_id uuid references medications(id) on delete set null`, `end_reason text not null default ''`, `end_comment text not null default ''`.
-- New RPC `replace_medication(p_old_id, p_new jsonb, p_start_date date, p_last_day date, p_reason text, p_comment text, p_leftover_action text, p_first_refill numeric, p_move_dose_log_ids uuid[], p_move_refill_ids uuid[])`. One transaction, row-locking the old medication: create the successor (same shape as `create_medication`), copy schedule times and group membership, set the link, end the old record (end columns, plus a dated discontinued event when the last day is today or past), apply the leftover action, log the first refill, move the selected rows.
-- `move_dose_logs` and `move_refills` helper RPCs that the above composes (also useful on their own for the review list).
-- Group membership: replacing a member's row is subject to the existing group sync triggers (`sync_medication_group_schedule_time*`); the RPC must be tested against them.
-- The new migration is backward compatible; old clients simply never call it.
-
-### 6.5 Acceptance
-
-- Atomoxetine 10 to 18 mg, started Nov 21 (past), one 18 mg bottle logged as a refill on the old record: after the flow the old record is closed with reason "Dose change" and shows its 12 leftover capsules; the new record has the schedule, group slot and 30 capsules; the refill moved; old and new are linked on both screens.
-- A call-in on Tuesday for a Friday start: the dashboard shows 10 mg until Thursday and 18 mg from Friday; the Thursday pickup is logged on the 18 mg record; logging it on the old record prompts the redirect.
-- A medication without inventory tracking skips the leftover and bottle steps.
+- Atomoxetine 10 mg capsules: changing the dose goes straight to "Start as a new medication"; the new record arrives pre-filled; ending the old record with last day Nov 20 and reason "Dose change" shows in the report; both records show the link.
+- A tablet dose change asks the question; "same pills" behaves exactly as today.
+- Logging a refill on the old record prompts the redirect.
 
 ---
 
-## 7. Phase 3: split leftover on the same record
+## 7. Optional later (not part of the first build)
 
-For a strength change where the leftover can make the new dose (tablets and liquids). Offered inside **Update prescribed dose** after saving, only when `inventory_enabled` and `current_quantity > 0`:
+- **Split-leftover helper** (same-pills path, tablets and liquids only): prefill units per dose with `new_dose / old_dose` (e.g. ½ tablet), applying to `medications.quantity_per_dose`, non-null non-group `medication_schedule_times.quantity_per_dose` and non-null `medication_group_members.quantity_per_dose` (group-owned schedule rows are managed by the group sync trigger and must not be scaled directly). Feasibility: capsule and patch need whole numbers; tablet allows whole or half, shown with "Only if your doctor or pharmacist said these tablets can be split"; liquid, drops, inhaler, injection and other allow any positive amount. Same unit only. Never suggested automatically.
+- **Chain-aware views:** a "previous strengths" strip on the detail screen; one history, trend and adherence view across linked records; one doctor-report row per therapy ("Atomoxetine: 10 mg (Oct 1 to Nov 20), 18 mg (from Nov 21). Reason: Dose change.").
 
-> **What about the {N} {tablets} you have left?**
-> - **Use them for the new dose.** Scale units per dose (e.g. ½ tablet).
-> - **Not using them.** Start the new-bottle flow (Phase 2) instead.
+## 8. Cross-cutting
 
-Rules
-- **Same unit only** (mg to mg).
-- Scale by `ratio = new_dose / old_dose`: `medications.quantity_per_dose`, non-null non-group `medication_schedule_times.quantity_per_dose`, non-null `medication_group_members.quantity_per_dose` (group-owned schedule rows are managed by the group sync trigger and must not be scaled directly).
-- **Feasibility:** capsule and patch need whole numbers (anything else disables the option: Atomoxetine 18 / 10 = 1.8 capsules). Tablet allows whole or half only, shown with "Only if your doctor or pharmacist said these tablets can be split"; quarters and other fractions are disabled. Liquid, drops, inhaler, injection and other allow any positive amount, shown for confirmation. Never suggested automatically.
-- The sheet shows "This lasts about {N} days (to {date})" using `daysUntilRunout`.
-- Audit columns on `medication_dose_changes`: `leftover_action`, `quantity_scale`, `leftover_quantity`. One RPC `apply_dose_change_leftover(p_change_id, p_scale)` in one locked transaction.
-- When the 1 mg bottle arrives, the user runs the Phase 2 flow with an unchanged dose (the strength per tablet changed, so the ½-tablet record ends and a 1-tablet record starts; leftover half-doses stay on the old record).
-
-Acceptance: Risperidone 2 mg to 1 mg tablets: ½ per dose, doses deduct 0.5, runout and low-supply alerts recompute, a grouped medication's override scales too. Atomoxetine capsules: the option is disabled.
-
----
-
-## 8. Phase 4: chain-aware views
-
-- **Medication detail:** a "Previous strengths" strip with dates and reasons, linking each record.
-- **History and calendar:** show the chain as one therapy with the strength per day (via the Phase 1 helper).
-- **Trends and adherence:** pain/mood trends, side effects and adherence can be viewed across the chain (query by every id in the chain); default to the chain on the detail screen.
-- **Doctor report:** one row per therapy: "Atomoxetine: 10 mg (Oct 1 to Nov 20), 18 mg (from Nov 21). Reason: Dose change."
-- **Notes:** stay on the record they were written on; the chain view lists them together.
-
----
-
-## 9. Cross-cutting
-
-- **Order of release (each phase):** database migration first (backward compatible), then web, then app. The app work is JavaScript only, so an over-the-air update should suffice (confirm with `expo-doctor`).
-- **Migrations live in rx-tracker-web** (`supabase/migrations/`, timestamp-named); update `supabase/schema.sql` to match. Copy types by hand to `src/lib/types/medications.ts`.
-- **Tests:** web runs `node --test lib/*.test.ts`. Put the pure helpers (`doseAtDate`, scaling, feasibility, date-to-timestamp, chain resolution) in `lib/` with tests there and hand-copy to the app. The app has no test runner; adding one is out of scope. Manual test script per phase: the real scenarios in section 1.
+- **Order of release (each track):** database migration first (backward compatible), then web, then app. The app work is JavaScript only, so an over-the-air update should suffice (confirm with `expo-doctor`).
+- **Migrations live in rx-tracker-web** (`supabase/migrations/`, timestamp-named, latest existing is `20261109000000_...`); update `supabase/schema.sql` to match. Copy types by hand to `src/lib/types/medications.ts`. **Writing a migration file is part of the work; applying it to the live database needs the owner's explicit go-ahead.**
+- **Tests:** web runs `node --test lib/*.test.ts`. Put the pure helpers (`summarizeMissedDoses`, `doseAtDate`, date-to-timestamp conversion) in `lib/` with tests there and hand-copy them to the app. The app has no test runner; adding one is out of scope.
 - **Time zones:** every effective date is a local calendar date converted on the client; the database stores timestamps only (same convention as `medication-days.ts`).
-- **Safety copy:** split-tablet notes appear only as "if directed", never as a recommendation.
-- Run `npx expo lint` and `npx tsc --noEmit` before declaring app work done (AGENTS.md). Expo SDK is 57: check versioned docs before touching an Expo API.
+- Run `npx expo lint` and `npx tsc --noEmit` before declaring app work done (AGENTS.md). Expo SDK is 57: check versioned docs before touching an Expo API. In the web repo run `npm run lint` and `npm test`.
 
-## 10. Open questions
+## 9. Open items to verify while building
 
-1. **How is an ended-by-date record closed out?** After a future `end_date` passes, `active` is still true. Recommended: a lazy `close_expired_regimens()` RPC run when either app loads, which writes the dated discontinued event (at the end date) and flips `active` for records whose end date has passed and that have an `end_reason`. Alternative: leave `active` alone and make every screen treat "past end date" as ended (more places to get wrong).
-2. **Notes and side effects on the old record:** left where they were written (current plan), or copied to the new record?
-3. **Should "Dose changed / new prescription" also be offered when the dose stays the same** but the bottle strength changes (the Risperidone ½-tablet to 1-tablet case)? Current plan: yes, same flow.
-4. **Should the leftover question also appear on the full Edit screen** when the strength changes, or only on **Update prescribed dose**?
+1. Can the add-medication screen take initial values from an existing record (name, form, schedule, group)? The edit mode and draft-resume exist; a "prefill" entry point is expected to be a small addition.
+2. Does the dashboard hide a medication whose `start_date` is in the future the way the calendar does? (Relevant when the new record is created ahead of its start.)
+3. Does the web's on-screen `ReportSummary.tsx` include the missed-dose section, or only the PDF?
+4. Notes and side effects stay on the record they were written on (no copying).
