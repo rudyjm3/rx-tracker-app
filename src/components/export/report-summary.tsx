@@ -9,12 +9,12 @@ import { useState, type ReactNode } from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, G, Line, Path, Polyline, Text as SvgText } from 'react-native-svg';
 
-import { Badge } from '@/components/ui/badge';
 import { GradientFill } from '@/components/ui/gradient-fill';
 import { MedTypeBadge } from '@/components/ui/med-type-badge';
 import { Text } from '@/components/ui/text';
 import type { MoodChartScheme } from '@/lib/app-settings';
 import type { MedicationTrend, ReportData, ReportDailyAverage, TrendNoteEntry } from '@/lib/export';
+import { formatStatusRange, periodCrossesYear } from '@/lib/missed-dose-summary';
 import type { WellbeingMetric } from '@/lib/pain-mood';
 import {
   adherenceColor,
@@ -291,7 +291,7 @@ function TrendSection({
 }
 
 export function ReportSummary({ data }: { data: ReportData }) {
-  const extraMissed = data.missedDoseDetailTotal - data.missedDoseDetail.length;
+  const missedSummaryShowsYear = periodCrossesYear(data.startDate, data.endDate);
   return (
     <View className="overflow-hidden rounded-card border border-brand-border bg-brand-card shadow-card dark:border-night-border dark:bg-night-card">
       <View className="flex-row items-center gap-4 overflow-hidden px-4 py-5">
@@ -432,22 +432,23 @@ export function ReportSummary({ data }: { data: ReportData }) {
       </ReportSection>
 
       <ReportSection
-        title="Missed Dose Detail"
-        description="Showing missed and skipped doses for the reporting period, most recent first.">
+        title="Missed & Skipped Doses"
+        description="Medications with missed or skipped doses during the reporting period: the number of doses and the first and last date for each.">
         <RowCards
-          rows={data.missedDoseDetail}
-          rowKey={(l, i) => `${l.medication.id}-${l.date}-${l.time}-${i}`}
-          heading={(l) => <NameWithDose medication={l.medication} />}
-          fields={(l) => [
-            { label: 'Date', value: formatShortDate(l.date) },
-            { label: 'Scheduled time', value: to12h(l.time) },
-            { label: 'Status', value: <Badge variant={l.status} /> },
+          rows={data.missedDoseSummary}
+          rowKey={(r) => r.medication.id}
+          heading={(r) => <NameWithDose medication={r.medication} />}
+          fields={(r) => [
+            { label: 'Missed', value: formatStatusRange(r.missed, missedSummaryShowsYear) },
+            { label: 'Skipped', value: formatStatusRange(r.skipped, missedSummaryShowsYear) },
           ]}
           emptyLabel="No missed or skipped doses for this period."
         />
-        {extraMissed > 0 ? (
+        {data.missedDoseSummary.length > 0 ? (
           <Text muted className="mt-2 text-xs italic">
-            {`+ ${extraMissed} additional missed/skipped doses in this period (full list available in app).`}
+            {`Counts and date ranges only. See the app for every dose.${
+              data.missedSummaryIncludesNonAdherence ? ' Includes medications not counted in the adherence totals above.' : ''
+            }`}
           </Text>
         ) : null}
       </ReportSection>

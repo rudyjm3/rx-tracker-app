@@ -32,9 +32,8 @@ import type {
   StandalonePainMoodLog,
 } from "@/lib/types/medications";
 import type { ProfileAllergyWithName } from "@/lib/types/profile";
+import { includesMedicationsOutside, summarizeMissedDoses, type MissedDoseSummaryRow } from "@/lib/missed-dose-summary";
 import { formatLongDate, formatMedicationNameDose, localDateFromTimestamp, localDateString } from "@/lib/utils";
-
-export const MISSED_DOSE_DISPLAY_CAP = 25;
 
 export interface ReportOptions {
   profileId: string | null;
@@ -118,8 +117,10 @@ export interface ReportData {
   sideEffects: SideEffectRow[];
   discontinuedMedications: DiscontinuedRow[];
   doseChanges: DoseChangeRow[];
-  missedDoseDetail: MissedDoseRow[];
-  missedDoseDetailTotal: number;
+  /** One row per medication with missed/skipped doses: counts and first/last dates. */
+  missedDoseSummary: MissedDoseSummaryRow<Medication>[];
+  /** True when the summary lists medications the adherence tiles do not count. */
+  missedSummaryIncludesNonAdherence: boolean;
   painTrends: MedicationTrend[];
   moodTrends: MedicationTrend[];
   moodChartScheme: MoodChartScheme;
@@ -423,9 +424,11 @@ export async function buildReportData(options: ReportOptions): Promise<ReportDat
       ? [{ medication, date: l.scheduled_for_date, time: l.scheduled_time.slice(0, 5), status: l.status }]
       : [];
   });
-  const missedDoseDetailAll = [...fromSlots, ...fromLogs].sort((a, b) =>
-    a.date !== b.date ? b.date.localeCompare(a.date) : b.time.localeCompare(a.time),
-  );
+  // The tiles count only adherence-eligible medications, but this section
+  // keeps listing every medication in the report with misses (adherence off,
+  // discontinued, as-needed), so a footer note explains any difference.
+  const missedDoseSummary = summarizeMissedDoses([...fromSlots, ...fromLogs]);
+  const missedSummaryIncludesNonAdherence = includesMedicationsOutside(missedDoseSummary, adherenceEligibleIds);
 
   const sideEffects: SideEffectRow[] = medications
     .flatMap((medication, i) =>
@@ -451,8 +454,8 @@ export async function buildReportData(options: ReportOptions): Promise<ReportDat
     sideEffects,
     discontinuedMedications,
     doseChanges,
-    missedDoseDetail: missedDoseDetailAll.slice(0, MISSED_DOSE_DISPLAY_CAP),
-    missedDoseDetailTotal: missedDoseDetailAll.length,
+    missedDoseSummary,
+    missedSummaryIncludesNonAdherence,
     painTrends,
     moodTrends,
     moodChartScheme,
