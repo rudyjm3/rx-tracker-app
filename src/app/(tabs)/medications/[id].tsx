@@ -519,9 +519,12 @@ export default function MedicationDetailScreen() {
             setUpdateDoseOpen(false);
             await load();
           }}
-          onStartNew={(doseAmount, doseUnit) => {
+          onStartNew={(doseAmount, doseUnit, startsOn) => {
             setUpdateDoseOpen(false);
-            router.push({ pathname: '/medications/new', params: { replaces: medication.id, doseAmount, doseUnit } });
+            router.push({
+              pathname: '/medications/new',
+              params: { replaces: medication.id, doseAmount, doseUnit, startDate: startsOn },
+            });
           }}
         />
       ) : null}
@@ -1068,7 +1071,7 @@ function UpdatePrescribedDoseSheet({
   onClose: () => void;
   onSaved: () => void;
   /** Open the add-medication screen pre-filled with the new strength. */
-  onStartNew: (doseAmount: string, doseUnit: string) => void;
+  onStartNew: (doseAmount: string, doseUnit: string, startsOn: string) => void;
 }) {
   const [askingBottle, setAskingBottle] = useState(false);
   const [amount, setAmount] = useState(medication.dose_amount != null ? String(medication.dose_amount) : '');
@@ -1094,7 +1097,7 @@ function UpdatePrescribedDoseSheet({
     const strengthChanged =
       amountValue !== Number(medication.dose_amount ?? NaN) || unit.trim() !== (medication.dose_unit ?? '').trim();
     if (strengthChanged && isNonSplittableForm(medication.dose_form)) {
-      onStartNew(String(amountValue), unit.trim());
+      onStartNew(String(amountValue), unit.trim(), startsOn);
       return;
     }
     if (strengthChanged && !askingBottle) {
@@ -1136,7 +1139,7 @@ function UpdatePrescribedDoseSheet({
               label="New bottle or strength"
               className="flex-1"
               disabled={saving}
-              onPress={() => onStartNew(String(Number(amount)), unit.trim())}
+              onPress={() => onStartNew(String(Number(amount)), unit.trim(), startsOn)}
             />
           </>
         }>

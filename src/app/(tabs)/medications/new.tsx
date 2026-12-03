@@ -6,6 +6,7 @@ import { MedicationWizard, type DraftFormData, type ReplacingMedication } from '
 import { Screen } from '@/components/ui/screen';
 import { getDraft, type ParsedDraft } from '@/lib/drafts';
 import { getMedication, linkReplacement } from '@/lib/medications';
+import type { Medication } from '@/lib/types/medications';
 import { dayBeforeLocalDate } from '@/lib/effective-date';
 import { localDateString } from '@/lib/utils';
 
@@ -13,16 +14,23 @@ import { localDateString } from '@/lib/utils';
 // `?replaces=<id>&doseAmount=&doseUnit=` starts a new medication pre-filled
 // from the one it replaces (a new bottle or strength).
 export default function NewMedicationScreen() {
-  const { fromOnboarding, draftId, replaces, doseAmount, doseUnit } = useLocalSearchParams<{
+  const { fromOnboarding, draftId, replaces, doseAmount, doseUnit, startDate } = useLocalSearchParams<{
     fromOnboarding?: string;
     draftId?: string;
     replaces?: string;
     doseAmount?: string;
     doseUnit?: string;
+    startDate?: string;
   }>();
   const [draft, setDraft] = useState<ParsedDraft<DraftFormData> | null>(null);
   const [replacing, setReplacing] = useState<ReplacingMedication | null>(null);
-  const [loaded, setLoaded] = useState(!draftId && !replaces);
+  // The medication being replaced, used to record the link and offer to end
+  // it. For a resumed draft it comes from the id stored with the draft.
+  const [replacedMedication, setReplacedMedication] = useState<Medication | null>(null);
+  const [draftChecked, setDraftChecked] = useState(!draftId);
+  const [replacedLoaded, setReplacedLoaded] = useState(false);
+  const replacesId = replaces ?? draft?.formData.replacesMedicationId ?? null;
+  const loaded = draftChecked && (!replacesId || replacedLoaded);
 
   useEffect(() => {
     if (!draftId) return;
@@ -37,7 +45,7 @@ export default function NewMedicationScreen() {
         if (!cancelled) Alert.alert('Couldn’t load the draft', e instanceof Error ? e.message : 'Starting a new medication instead.');
       })
       .finally(() => {
-        if (!cancelled) setLoaded(true);
+        if (!cancelled) setDraftChecked(true);
       });
     return () => {
       cancelled = true;
@@ -45,41 +53,46 @@ export default function NewMedicationScreen() {
   }, [draftId]);
 
   useEffect(() => {
-    if (!replaces || draftId) return;
+    if (!replacesId) return;
     let cancelled = false;
-    getMedication(replaces)
+    getMedication(replacesId)
       .then((medication) => {
         if (cancelled) return;
-        setReplacing({
-          medication,
-          doseAmount: doseAmount ?? (medication.dose_amount != null ? String(medication.dose_amount) : ''),
-          doseUnit: doseUnit ?? medication.dose_unit ?? '',
-        });
+        setReplacedMedication(medication);
+        // A fresh replacement is pre-filled; a resumed draft keeps its own values.
+        if (!draftId) {
+          setReplacing({
+            medication,
+            doseAmount: doseAmount ?? (medication.dose_amount != null ? String(medication.dose_amount) : ''),
+            doseUnit: doseUnit ?? medication.dose_unit ?? '',
+            startDate: startDate && /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : undefined,
+          });
+        }
       })
       .catch((e) => {
         if (!cancelled) Alert.alert('Couldn’t load the medication', e instanceof Error ? e.message : 'Starting a blank medication instead.');
       })
       .finally(() => {
-        if (!cancelled) setLoaded(true);
+        if (!cancelled) setReplacedLoaded(true);
       });
     return () => {
       cancelled = true;
     };
-  }, [replaces, draftId, doseAmount, doseUnit]);
+  }, [replacesId, draftId, doseAmount, doseUnit, startDate]);
 
   async function handleSaved(id: string) {
     if (fromOnboarding) {
       router.replace('/onboarding');
       return;
     }
-    if (!replacing) {
+    if (!replacedMedication) {
       router.replace(`/medications/${id}`);
       return;
     }
     // Record that this medication replaces the old one. The new record is
     // already saved, so a failure here is reported rather than blocking.
     try {
-      await linkReplacement(id, replacing.medication.id);
+      await linkReplacement(id, replacedMedication.id);
     } catch (e) {
       Alert.alert(
         'Saved, but the link wasn’t recorded',
@@ -96,10 +109,10 @@ export default function NewMedicationScreen() {
       // Keep the default.
     }
     router.replace(`/medications/${id}`);
-    if (replacing.medication.active) {
+    if (replacedMedication.active) {
       router.push({
         pathname: '/medications/[id]',
-        params: { id: replacing.medication.id, action: 'discontinue', date: lastDay, reason: 'Dose change' },
+        params: { id: replacedMedication.id, action: 'discontinue', date: lastDay, reason: 'Dose change' },
       });
     }
   }
@@ -117,6 +130,7 @@ export default function NewMedicationScreen() {
       mode="create"
       draft={draft}
       replacing={replacing}
+      replacesId={replacesId}
       onCancel={() => router.back()}
       onSaved={handleSaved}
     />

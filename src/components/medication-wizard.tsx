@@ -142,6 +142,8 @@ export interface ReplacingMedication {
   medication: Medication;
   doseAmount: string;
   doseUnit: string;
+  /** ISO date the new strength starts, when the user already chose one. */
+  startDate?: string;
 }
 
 function stateFromReplaced(r: ReplacingMedication): WizardFormState {
@@ -150,7 +152,7 @@ function stateFromReplaced(r: ReplacingMedication): WizardFormState {
     doseAmount: r.doseAmount,
     doseUnit: r.doseUnit,
     dailymedSetId: '',
-    startDate: '',
+    startDate: r.startDate ? isoToUsDate(r.startDate) : '',
     endDate: '',
     startingQuantity: '',
     nextRefillDate: '',
@@ -187,6 +189,8 @@ export type DraftFormData = Partial<{
   dashboardEnabled: boolean;
   remindersEnabled: boolean;
   adherenceEnabled: boolean;
+  /** Set when this draft is a replacement for another medication (new bottle/strength). */
+  replacesMedicationId: string;
 }>;
 
 function toDraftData(f: WizardFormState): DraftFormData {
@@ -341,6 +345,7 @@ export function MedicationWizard({
   medication,
   draft,
   replacing,
+  replacesId,
   onCancel,
   onSaved,
 }: {
@@ -350,6 +355,11 @@ export function MedicationWizard({
   draft?: ParsedDraft<DraftFormData> | null;
   /** Create mode: start pre-filled from the medication this one replaces. */
   replacing?: ReplacingMedication | null;
+  /**
+   * Create mode: id of the medication this one replaces. Stored with a saved
+   * draft so resuming it later still records the link.
+   */
+  replacesId?: string | null;
   onCancel: () => void;
   /** Called with the saved medication's id. */
   onSaved: (id: string) => void;
@@ -439,7 +449,7 @@ export function MedicationWizard({
       if (finishedRef.current) return;
       draftIdRef.current = await saveDraft({
         id: draftIdRef.current,
-        formData: toDraftData(f),
+        formData: { ...toDraftData(f), ...(replacesId ? { replacesMedicationId: replacesId } : {}) },
         currentStep: s,
         furthestStep: Math.max(furthest, s),
         profileId,
