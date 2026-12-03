@@ -8,19 +8,12 @@ import { formatDate, to12h } from '@/lib/utils';
 
 export type AffectedChoices = Record<string, AffectedLogAction>;
 
-const STATUS_LABEL: Record<DoseLog['status'], string> = {
-  taken: 'Taken',
-  missed: 'Missed',
-  skipped: 'Skipped',
-};
-
 // Total stock a set of choices would put back: skipping or deleting a taken
 // dose restores what it deducted.
 export function stockRestored(logs: DoseLog[], choices: AffectedChoices): number {
   return logs.reduce((sum, log) => {
     const action = choices[log.id] ?? 'keep';
-    if (log.status === 'taken' && action !== 'keep') return sum + Number(log.deducted_quantity ?? 0);
-    return sum;
+    return action !== 'keep' ? sum + Number(log.deducted_quantity ?? 0) : sum;
   }, 0);
 }
 
@@ -53,23 +46,21 @@ export function AffectedDosesReview({
       {logs.map((log) => (
         <View key={log.id} className="gap-1 border-t border-brand-border pt-2 dark:border-night-border">
           <Text className="text-xs">
-            {formatDate(log.scheduled_for_date)} · {to12h(log.scheduled_time.slice(0, 5))} — {STATUS_LABEL[log.status]}
+            {formatDate(log.scheduled_for_date)} · {to12h(log.scheduled_time.slice(0, 5))} — Taken
           </Text>
           <View className="flex-row flex-wrap gap-2">
             <PillTab
               variant="range"
-              label={log.status === 'taken' ? 'Keep as taken' : 'Keep'}
+              label="Keep as taken"
               active={(choices[log.id] ?? 'keep') === 'keep'}
               onPress={() => set(log.id, 'keep')}
             />
-            {log.status === 'taken' ? (
-              <PillTab
-                variant="range"
-                label="Mark skipped"
-                active={choices[log.id] === 'skip'}
-                onPress={() => set(log.id, 'skip')}
-              />
-            ) : null}
+            <PillTab
+              variant="range"
+              label="Mark skipped"
+              active={choices[log.id] === 'skip'}
+              onPress={() => set(log.id, 'skip')}
+            />
             <PillTab variant="range" label="Delete" active={choices[log.id] === 'delete'} onPress={() => set(log.id, 'delete')} />
           </View>
         </View>

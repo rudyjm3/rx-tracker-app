@@ -214,4 +214,4 @@ Capsules, patches and other non-splittable forms skip the question and go straig
 3. **Web `ReportSummary.tsx`:** it shows the same missed/skipped section as the PDF (updated in Track R).
 4. **Notes and side effects** stay on the record they were written on (nothing is copied).
 
-Decisions made while building: the affected-doses review also lists missed and skipped logs after the last day (Keep or Delete); the link is written by a second update after the new medication is created (a failure is reported and does not undo the save); the `replaces_medication_id` migration adds a trigger that rejects a self-link or a link to another user's medication.
+Decisions made while building: the affected-doses review lists only taken logs after the last day, as in 5.5; the link is written by a second update after the new medication is created (a failure is reported and does not undo the save); the `replaces_medication_id` migration adds a trigger that rejects a self-link or a link to another user's medication.
