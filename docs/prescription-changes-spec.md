@@ -86,7 +86,9 @@ Rules
 - **Short dates.** "Nov 24". The year appears only when the report period crosses a year boundary. (Web's `formatShortDate` includes the year, so this needs a compact formatter.)
 - **Footer line.** "Counts and date ranges only. See the app for every dose." Replaces the old "+ N additional" note.
 - The **global 25-row cap and `MISSED_DOSE_DISPLAY_CAP` are removed**: every medication has at most one row, so the section is bounded by the number of medications.
-- The stat tiles ("Doses missed", "Doses skipped") and the adherence table are unchanged. The per-medication counts must add up to those tiles; add a test that they do.
+- The stat tiles ("Doses missed", "Doses skipped") and the adherence table are unchanged. They count only **adherence-eligible** medications (active, required, adherence tracking on: `eligibleSlots` in `src/lib/export.ts`).
+- The summary uses the **same population as today's detail list**, which is wider: every active required medication, plus real missed/skipped logs for other medications in the report (adherence tracking off, discontinued, as-needed). Narrowing it would silently hide doses doctors see today, so it is kept.
+- Because the populations differ, the summary counts equal the tiles only for adherence-eligible medications. When the section contains at least one medication outside that group, add a footer line: "Includes medications not counted in the adherence totals above."
 - Empty state unchanged: "No missed or skipped doses for this period."
 
 ### 4.2 Implementation
@@ -100,7 +102,7 @@ Rules
 
 - A medication missed three times a day for a week shows as one row: "21 doses · first – last".
 - A period with misses across ten medications is ten short rows, not 25+ dose rows.
-- The section totals equal the "Doses missed" and "Doses skipped" tiles.
+- For adherence-eligible medications, the section's counts sum to the "Doses missed" and "Doses skipped" tiles (add a test using only eligible medications). A report that also contains an adherence-off, discontinued or as-needed medication with misses shows those rows too, with the footer note, and the section total may then exceed the tiles.
 - A report period that crosses a year boundary shows the year on the dates.
 
 ---
@@ -132,7 +134,8 @@ Database (new migration in rx-tracker-web, e.g. `supabase/migrations/20261204000
 ### 5.4 Dose on the day (derived, not snapshotted)
 
 - Pure helper `doseAtDate(medication, doseChanges, localDate)`: take changes sorted by `changed_at`; the dose on a date is the `new_dose_*` of the latest change whose local date is on or before it; before the first change use that first change's `old_dose_*`; with none, the current dose. Format like the server's `dose` string.
-- One extra query for `medication_dose_changes` in the visible range, alongside `getCalendarLogs` / History.
+- One extra query for the **complete** `medication_dose_changes` history of the medications on screen (filter by medication id only, **not** by date range), alongside `getCalendarLogs` / History. A date-bounded query would return nothing for a period before or between changes and wrongly fall back to the current dose (e.g. a November calendar for a medication changed 10 mg to 18 mg in December would show 18 mg). The table is tiny per medication, so fetching all of it is cheap.
+- Unit tests for `doseAtDate` must cover: a date before the first change (shows the first change's old dose), a date between two changes, a date after the last change, and a medication with no changes.
 - Used in: calendar day detail, History, dose-log edit sheets, dose-history headings, the doctor report.
 - Derived beats a per-log snapshot: backdating a change later automatically corrects every past log; no backfill, no new column.
 
