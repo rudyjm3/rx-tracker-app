@@ -8,6 +8,7 @@
 import type { MoodChartScheme } from "@/lib/app-settings";
 import type { MedicationTrend, ReportData, ReportDailyAverage, TrendNoteEntry } from "@/lib/export";
 import type { WellbeingMetric } from "@/lib/pain-mood";
+import { formatStatusRange, periodCrossesYear } from "@/lib/missed-dose-summary";
 import { REPORT_LOGO_DATA_URI } from "@/lib/report-logo";
 import {
   adherenceColor,
@@ -365,29 +366,41 @@ export function renderReportHtml(data: ReportData): string {
     keepFor(data.doseChanges),
   );
 
-  const extraMissed = data.missedDoseDetailTotal - data.missedDoseDetail.length;
+  const showYear = periodCrossesYear(data.startDate, data.endDate);
   const missed = section(
-    "Missed Dose Detail",
+    "Missed & Skipped Doses",
     table(
       [
-        { header: "Date", flex: 1, render: (l) => esc(formatShortDate(l.date)) },
-        { header: "Medication", flex: 1.6, render: (l) => nameWithDose(l.medication) },
-        { header: "Scheduled Time", flex: 1, render: (l) => esc(to12h(l.time)) },
+        { header: "Medication", flex: 1.6, render: (r) => nameWithDose(r.medication) },
         {
-          header: "Status",
-          flex: 1,
-          render: (l) =>
-            `<span style="font-weight:700;color:${l.status === "missed" ? C.danger : C.warning}">${l.status === "missed" ? "Missed" : "Skipped"}</span>`,
+          header: "Missed",
+          flex: 1.4,
+          render: (r) =>
+            r.missed
+              ? `<span style="font-weight:700;color:${C.danger}">${esc(formatStatusRange(r.missed, showYear))}</span>`
+              : `<span class="muted">—</span>`,
+        },
+        {
+          header: "Skipped",
+          flex: 1.4,
+          render: (r) =>
+            r.skipped
+              ? `<span style="font-weight:700;color:${C.warning}">${esc(formatStatusRange(r.skipped, showYear))}</span>`
+              : `<span class="muted">—</span>`,
         },
       ],
-      data.missedDoseDetail,
+      data.missedDoseSummary,
       "No missed or skipped doses for this period.",
     ) +
-      (extraMissed > 0
-        ? `<p class="empty" style="margin-top:4pt">+ ${extraMissed} additional missed/skipped doses in this period (full list available in app).</p>`
+      (data.missedDoseSummary.length > 0
+        ? `<p class="empty" style="margin-top:4pt">Counts and date ranges only. See the app for every dose.${
+            data.missedSummaryIncludesNonAdherence
+              ? " Includes medications not counted in the adherence totals above."
+              : ""
+          }</p>`
         : ""),
-    "Showing missed and skipped doses for the reporting period, most recent first.",
-    keepFor(data.missedDoseDetail),
+    "Medications with missed or skipped doses during the reporting period: the number of doses and the first and last date for each.",
+    keepFor(data.missedDoseSummary),
   );
 
   const pain = trendSection("Pain Level Tracking", PAIN_SECTION_DESC, "pain", data.painTrends, data);

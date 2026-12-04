@@ -207,9 +207,11 @@ Capsules, patches and other non-splittable forms skip the question and go straig
 - **Time zones:** every effective date is a local calendar date converted on the client; the database stores timestamps only (same convention as `medication-days.ts`).
 - Run `npx expo lint` and `npx tsc --noEmit` before declaring app work done (AGENTS.md). Expo SDK is 57: check versioned docs before touching an Expo API. In the web repo run `npm run lint` and `npm test`.
 
-## 9. Open items to verify while building
+## 9. Open items to verify while building (resolved)
 
-1. Can the add-medication screen take initial values from an existing record (name, form, schedule, group)? The edit mode and draft-resume exist; a "prefill" entry point is expected to be a small addition.
-2. Does the dashboard hide a medication whose `start_date` is in the future the way the calendar does? (Relevant when the new record is created ahead of its start.)
-3. Does the web's on-screen `ReportSummary.tsx` include the missed-dose section, or only the PDF?
-4. Notes and side effects stay on the record they were written on (no copying).
+1. **Prefill:** yes. The app wizard takes a `replacing` prop (route `/medications/new?replaces=<id>&doseAmount=&doseUnit=`); the web wizard takes `replaces` the same way. Group membership is looked up from the old record; the DailyMed match, dates, starting quantity and next refill date start blank.
+2. **Future start date on the dashboard:** both clients' `generateDaySlots` skip dates before `start_date` (`lib/schedule.ts`), so a new record created ahead of its start does not appear early. The calendar already used the same bound.
+3. **Web `ReportSummary.tsx`:** it shows the same missed/skipped section as the PDF (updated in Track R).
+4. **Notes and side effects** stay on the record they were written on (nothing is copied).
+
+Decisions made while building: the affected-doses review lists only taken logs after the last day, as in 5.5; the link is written by a second update after the new medication is created (a failure is reported and does not undo the save); the `replaces_medication_id` migration adds a trigger that rejects a self-link or a link to another user's medication.

@@ -1,8 +1,9 @@
 // Ported subset of rx-tracker-web's lib/medications.ts — the reads, the
 // single-medication edit path, and the Add Medication create path. Group
 // management comes later.
+import { firstDayEventAt, lastDayEventAt } from "@/lib/effective-date";
 import { supabase } from "@/lib/supabase/client";
-import type { GroupDoseOverride } from "@/lib/utils";
+import { localDateFromTimestamp, type GroupDoseOverride } from "@/lib/utils";
 import type {
   DoseHistoryEntry,
   FeedbackType,
@@ -223,26 +224,147 @@ export async function updateMedication(
 // Runs as the atomic set_medication_status RPC rather than a separate
 // update + insert, so a dropped connection between them can't leave a
 // medication discontinued/resumed with no matching audit event.
-export async function deactivateMedication(id: string, reason = "", comment = ""): Promise<void> {
+export async function deactivateMedication(
+  id: string,
+  reason = "",
+  comment = "",
+  // Local YYYY-MM-DD of the last day taken (counts as active); omitted/today stamps now().
+  effectiveDate?: string,
+): Promise<void> {
+  const eventAt = effectiveDate ? lastDayEventAt(effectiveDate) : undefined;
   const { error } = await supabase.rpc("set_medication_status", {
     p_medication_id: id,
     p_active: false,
     p_event: "discontinued",
     p_reason: reason,
     p_comment: comment,
+    ...(eventAt ? { p_event_at: eventAt } : {}),
   });
   if (error) throw error;
 }
 
-export async function activateMedication(id: string, reason = "", comment = ""): Promise<void> {
+export async function activateMedication(
+  id: string,
+  reason = "",
+  comment = "",
+  // Local YYYY-MM-DD of the first day taking it again; omitted/today stamps now().
+  effectiveDate?: string,
+): Promise<void> {
+  const eventAt = effectiveDate ? firstDayEventAt(effectiveDate) : undefined;
   const { error } = await supabase.rpc("set_medication_status", {
     p_medication_id: id,
     p_active: true,
     p_event: "resumed",
     p_reason: reason,
     p_comment: comment,
+    ...(eventAt ? { p_event_at: eventAt } : {}),
   });
   if (error) throw error;
+}
+
+// An edit always sends an explicit instant (today = now) so a re-dated row
+// keeps its position between its neighbours.
+export async function updateDoseChangeDate(changeId: string, localDate: string): Promise<void> {
+  const { error } = await supabase.rpc("update_dose_change_date", {
+    p_change_id: changeId,
+    p_changed_at: firstDayEventAt(localDate) ?? new Date().toISOString(),
+  });
+  if (error) throw error;
+}
+
+export async function updateStatusEventDate(
+  eventId: string,
+  event: MedicationStatusEvent["event"],
+  localDate: string,
+): Promise<void> {
+  const at = event === "discontinued" ? lastDayEventAt(localDate) : firstDayEventAt(localDate);
+  const { error } = await supabase.rpc("update_status_event_date", {
+    p_event_id: eventId,
+    p_event_at: at ?? new Date().toISOString(),
+  });
+  if (error) throw error;
+}
+
+// ── Replacement links (new bottle / strength) ───────────────────────
+
+/** Points a newly created medication at the one it replaces. */
+export async function linkReplacement(newMedicationId: string, replacedMedicationId: string): Promise<void> {
+  const { error } = await supabase
+    .from("medications")
+    .update({ replaces_medication_id: replacedMedicationId })
+    .eq("id", newMedicationId);
+  if (error) throw error;
+}
+
+export interface ReplacementLinks {
+  /** The record this one replaces, with when/why it was ended (if it was). */
+  replaces: { medication: Medication; endedOn: string | null; endReason: string | null } | null;
+  /** The record that replaced this one. */
+  replacedBy: Medication | null;
+}
+
+export async function getReplacementLinks(medication: Medication): Promise<ReplacementLinks> {
+  const [replacedResult, successorResult] = await Promise.all([
+    medication.replaces_medication_id
+      ? supabase.from("medications").select("*").eq("id", medication.replaces_medication_id).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    supabase
+      .from("medications")
+      .select("*")
+      .eq("replaces_medication_id", medication.id)
+      .order("created_at", { ascending: false })
+      .limit(1),
+  ]);
+  if (replacedResult.error) throw replacedResult.error;
+  if (successorResult.error) throw successorResult.error;
+
+  let replaces: ReplacementLinks["replaces"] = null;
+  const old = replacedResult.data as Medication | null;
+  if (old) {
+    const { data: events, error } = await supabase
+      .from("medication_status_events")
+      .select("*")
+      .eq("medication_id", old.id)
+      .eq("event", "discontinued")
+      .order("event_at", { ascending: false })
+      .limit(1);
+    if (error) throw error;
+    const last = (events as MedicationStatusEvent[] | null)?.[0];
+    replaces = {
+      medication: old,
+      endedOn: !old.active && last ? localDateFromTimestamp(last.event_at) : null,
+      endReason: !old.active && last ? last.reason || null : null,
+    };
+  }
+  return { replaces, replacedBy: ((successorResult.data as Medication[] | null) ?? [])[0] ?? null };
+}
+
+/**
+ * The COMPLETE dose-change history for a set of medications (filtered by
+ * medication id only, never by date) — doseAtDate needs every change, since
+ * a date-bounded query returns nothing for a period before or between
+ * changes and would wrongly fall back to the current dose.
+ */
+export async function getDoseChanges(medicationIds: string[]): Promise<MedicationDoseChange[]> {
+  if (medicationIds.length === 0) return [];
+  const { data, error } = await supabase
+    .from("medication_dose_changes")
+    .select("*")
+    .in("medication_id", medicationIds)
+    .order("changed_at", { ascending: true });
+  if (error) throw error;
+  return data as MedicationDoseChange[];
+}
+
+/** Bulk status-event fetch for a set of medications (calendar/report replay). */
+export async function getStatusEvents(medicationIds: string[]): Promise<MedicationStatusEvent[]> {
+  if (medicationIds.length === 0) return [];
+  const { data, error } = await supabase
+    .from("medication_status_events")
+    .select("*")
+    .in("medication_id", medicationIds);
+  if (error) throw error;
+  return data as MedicationStatusEvent[];
 }
 
 function normalizeDoseAmount(value: unknown): number | null {
@@ -266,12 +388,16 @@ export async function updatePrescribedDose(
   doseAmount: number | null,
   doseUnit: string | null,
   reason = "",
+  // Local YYYY-MM-DD the new dose starts on; omitted/today stamps now().
+  effectiveDate?: string,
 ): Promise<boolean> {
+  const changedAt = effectiveDate ? firstDayEventAt(effectiveDate) : undefined;
   const { data, error } = await supabase.rpc("update_prescribed_dose", {
     p_medication_id: id,
     p_dose_amount: normalizeDoseAmount(doseAmount),
     p_dose_unit: normalizeDoseUnit(doseUnit),
     p_comment: reason,
+    ...(changedAt ? { p_changed_at: changedAt } : {}),
   });
   if (error) throw error;
   return data === true;

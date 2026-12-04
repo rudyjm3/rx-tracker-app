@@ -16,7 +16,7 @@ import { getProfileAllergies } from "@/lib/allergies";
 import { getMissedGraceMinutes, getMoodChartScheme, type MoodChartScheme } from "@/lib/app-settings";
 import { getCalendarLogs, type CalendarLogRow } from "@/lib/dose-logs";
 import { getDoseHistory } from "@/lib/medications";
-import { wasActiveDuring } from "@/lib/medication-days";
+import { wasActiveDuring, wasActiveOnLocalDate } from "@/lib/medication-days";
 import { medicationTracksMood, medicationTracksPain, type WellbeingMetric } from "@/lib/pain-mood";
 import { generateDaySlots, slotDueTime } from "@/lib/schedule";
 import { getSideEffects } from "@/lib/side-effects";
@@ -32,9 +32,8 @@ import type {
   StandalonePainMoodLog,
 } from "@/lib/types/medications";
 import type { ProfileAllergyWithName } from "@/lib/types/profile";
+import { includesMedicationsOutside, summarizeMissedDoses, type MissedDoseSummaryRow } from "@/lib/missed-dose-summary";
 import { formatLongDate, formatMedicationNameDose, localDateFromTimestamp, localDateString } from "@/lib/utils";
-
-export const MISSED_DOSE_DISPLAY_CAP = 25;
 
 export interface ReportOptions {
   profileId: string | null;
@@ -118,8 +117,10 @@ export interface ReportData {
   sideEffects: SideEffectRow[];
   discontinuedMedications: DiscontinuedRow[];
   doseChanges: DoseChangeRow[];
-  missedDoseDetail: MissedDoseRow[];
-  missedDoseDetailTotal: number;
+  /** One row per medication with missed/skipped doses: counts and first/last dates. */
+  missedDoseSummary: MissedDoseSummaryRow<Medication>[];
+  /** True when the summary lists medications the adherence tiles do not count. */
+  missedSummaryIncludesNonAdherence: boolean;
   painTrends: MedicationTrend[];
   moodTrends: MedicationTrend[];
   moodChartScheme: MoodChartScheme;
@@ -157,17 +158,29 @@ interface ReportSlot {
 
 // See the header comment: regenerates each date's required slots for
 // currently-active medications and reclassifies past-due pending slots as
-// missed. Uses each medication's current `active` flag rather than
-// replaying status history, matching lib/calendar.ts's simplification.
+// missed. A medication that was discontinued for part of the period (and
+// resumed since) produces slots only on the days it was in use, replayed
+// from its status events like the calendar does; with no events it falls
+// back to its current `active` flag.
+function wasInUseOnDate(
+  m: Medication,
+  date: string,
+  statusEventsByMed: Map<string, { event: string; event_at: string }[]>,
+): boolean {
+  const events = statusEventsByMed.get(m.id);
+  return events && events.length > 0 ? wasActiveOnLocalDate(events, date) : m.active;
+}
+
 function reportSlotsForDate(
   date: string,
   medications: Medication[],
   logs: CalendarLogRow[],
   now: number,
   graceMinutes: number,
+  statusEventsByMed: Map<string, { event: string; event_at: string }[]>,
 ): ReportSlot[] {
   const medsForDate = medications.filter(
-    (m) => m.active && !m.as_needed && date >= (m.start_date ?? m.created_at.slice(0, 10)),
+    (m) => !m.as_needed && date >= (m.start_date ?? m.created_at.slice(0, 10)) && wasInUseOnDate(m, date, statusEventsByMed),
   );
   if (medsForDate.length === 0) return [];
   const dayLogs = logs.filter((l) => l.scheduled_for_date === date);
@@ -383,11 +396,19 @@ export async function buildReportData(options: ReportOptions): Promise<ReportDat
     )
     .sort((a, b) => b.at.localeCompare(a.at));
 
+  const statusEventsByMed = new Map(
+    medications.map((m) => [
+      m.id,
+      (doseHistoryByMed.get(m.id) ?? [])
+        .filter((e): e is Extract<DoseHistoryEntry, { type: "status_event" }> => e.type === "status_event")
+        .map((e) => e.data),
+    ]),
+  );
   const now = Date.now();
   const activeRequiredMeds = medications.filter((m) => m.active && !m.as_needed);
   const reportDates = datesInRange(startDate, endDate).filter((d) => d <= localDateString());
   const resolvedSlots = reportDates
-    .flatMap((date) => reportSlotsForDate(date, activeRequiredMeds, logs, now, graceMinutes))
+    .flatMap((date) => reportSlotsForDate(date, activeRequiredMeds, logs, now, graceMinutes, statusEventsByMed))
     .filter((s): s is ReportSlot & { status: DoseLogStatus } => s.status !== "pending");
 
   const adherenceEligibleIds = new Set(
@@ -419,13 +440,20 @@ export async function buildReportData(options: ReportOptions): Promise<ReportDat
   });
   const fromLogs: MissedDoseRow[] = logs.flatMap((l) => {
     const medication = medById.get(l.medication_id);
-    return medication && !activeRequiredMedIds.has(l.medication_id) && (l.status === "missed" || l.status === "skipped")
+    // Generated slots already cover an active required medication on the days
+    // it was in use; its explicit logs on days it was not (discontinued, then
+    // resumed) have no slot, so they are kept here.
+    const coveredBySlots =
+      activeRequiredMedIds.has(l.medication_id) && medication && wasInUseOnDate(medication, l.scheduled_for_date, statusEventsByMed);
+    return medication && !coveredBySlots && (l.status === "missed" || l.status === "skipped")
       ? [{ medication, date: l.scheduled_for_date, time: l.scheduled_time.slice(0, 5), status: l.status }]
       : [];
   });
-  const missedDoseDetailAll = [...fromSlots, ...fromLogs].sort((a, b) =>
-    a.date !== b.date ? b.date.localeCompare(a.date) : b.time.localeCompare(a.time),
-  );
+  // The tiles count only adherence-eligible medications, but this section
+  // keeps listing every medication in the report with misses (adherence off,
+  // discontinued, as-needed), so a footer note explains any difference.
+  const missedDoseSummary = summarizeMissedDoses([...fromSlots, ...fromLogs]);
+  const missedSummaryIncludesNonAdherence = includesMedicationsOutside(missedDoseSummary, adherenceEligibleIds);
 
   const sideEffects: SideEffectRow[] = medications
     .flatMap((medication, i) =>
@@ -451,8 +479,8 @@ export async function buildReportData(options: ReportOptions): Promise<ReportDat
     sideEffects,
     discontinuedMedications,
     doseChanges,
-    missedDoseDetail: missedDoseDetailAll.slice(0, MISSED_DOSE_DISPLAY_CAP),
-    missedDoseDetailTotal: missedDoseDetailAll.length,
+    missedDoseSummary,
+    missedSummaryIncludesNonAdherence,
     painTrends,
     moodTrends,
     moodChartScheme,

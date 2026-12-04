@@ -61,3 +61,13 @@ export function inventoryWordingForForm(
   const key = (doseForm ?? "").trim().toLowerCase();
   return WORDING_BY_FORM[key] ?? DEFAULT_WORDING;
 }
+
+/**
+ * Forms that can't be split, so a different strength always means a different
+ * product (a new bottle). The Update prescribed dose flow skips its
+ * "new bottle or same pills?" question for these.
+ */
+export function isNonSplittableForm(form: string | null | undefined): boolean {
+  const f = (form ?? "").trim().toLowerCase();
+  return f === "capsule" || f === "patch";
+}

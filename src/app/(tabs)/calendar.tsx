@@ -31,7 +31,15 @@ import {
 } from '@/lib/calendar';
 import { getMissedGraceMinutes } from '@/lib/app-settings';
 import { getCalendarLogs, type CalendarLogRow } from '@/lib/dose-logs';
-import { getActiveMedications, getGroupMembers, getGroups, getInactiveMedications } from '@/lib/medications';
+import {
+  getActiveMedications,
+  getDoseChanges,
+  getGroupMembers,
+  getGroups,
+  getInactiveMedications,
+  getStatusEvents,
+} from '@/lib/medications';
+import { withDoseAtDate } from '@/lib/dose-at-date';
 import type { Medication, MedicationGroup, MedicationGroupMember } from '@/lib/types/medications';
 import { formatDate, localDateString } from '@/lib/utils';
 
@@ -109,7 +117,11 @@ export default function CalendarScreen() {
       if (requestIdRef.current !== requestId) return;
       const allMedications: Medication[] = [...activeMeds, ...inactiveMeds];
       const medicationIds = allMedications.map((med) => med.id);
-      const logData = await getCalendarLogs(b.monthStart, b.monthEnd, medicationIds);
+      const [logData, statusEvents, doseChanges] = await Promise.all([
+        getCalendarLogs(b.monthStart, b.monthEnd, medicationIds),
+        getStatusEvents(medicationIds),
+        getDoseChanges(medicationIds),
+      ]);
       if (requestIdRef.current !== requestId) return;
       const details = buildDayDetails(
         b.monthStart,
@@ -120,9 +132,11 @@ export default function CalendarScreen() {
         allMedications,
         groups,
         groupMembers as Pick<MedicationGroupMember, 'group_id' | 'medication_id' | 'quantity_per_dose'>[],
+        statusEvents,
+        doseChanges,
       );
       setDayDetails(details);
-      setLogs(logData);
+      setLogs(withDoseAtDate(logData, doseChanges));
       setMedications(allMedications);
       setGroups(groups);
       setGroupMembers(groupMembers as Pick<MedicationGroupMember, 'group_id' | 'medication_id' | 'quantity_per_dose'>[]);

@@ -310,6 +310,58 @@ export async function deleteDoseLog(logId: string): Promise<void> {
   if (error) throw error;
 }
 
+/**
+ * Deletes several dose_logs in one transaction via delete_dose_logs_batch,
+ * restoring inventory for each taken dose. The RPC caps a call at 500, so
+ * larger sets go in chunks (each chunk is atomic; the whole set is not).
+ */
+export async function deleteDoseLogsBatch(logIds: string[]): Promise<void> {
+  for (let i = 0; i < logIds.length; i += 500) {
+    const { error } = await supabase.rpc("delete_dose_logs_batch", {
+      p_log_ids: logIds.slice(i, i + 500),
+    });
+    if (error) throw error;
+  }
+}
+
+/**
+ * Taken doses logged after a medication's last day — what a backdated
+ * discontinue contradicts. Plain select (no timezone logic needed: the
+ * dates are the local calendar dates the logs were already stored under).
+ */
+export async function getLogsAfterDate(medicationId: string, lastDay: string): Promise<DoseLog[]> {
+  const { data, error } = await supabase
+    .from("dose_logs")
+    .select("*")
+    .eq("medication_id", medicationId)
+    .eq("status", "taken")
+    .gt("scheduled_for_date", lastDay)
+    .order("scheduled_for_date", { ascending: true })
+    .order("scheduled_time", { ascending: true });
+  if (error) throw error;
+  return data as DoseLog[];
+}
+
+export type AffectedLogAction = "keep" | "skip" | "delete";
+
+/**
+ * Applies the affected-doses review choices. Marking skipped goes through
+ * edit_dose_logs_batch (restores stock, capped at 100 per call), deleting
+ * through delete_dose_logs_batch. "keep" does nothing.
+ */
+export async function applyAffectedLogActions(
+  choices: { logId: string; action: AffectedLogAction }[],
+): Promise<void> {
+  const toSkip = choices.filter((c) => c.action === "skip");
+  const toDelete = choices.filter((c) => c.action === "delete").map((c) => c.logId);
+  for (let i = 0; i < toSkip.length; i += 100) {
+    await editDoseLogsBatch(
+      toSkip.slice(i, i + 100).map((c) => ({ logId: c.logId, status: "skipped" as const })),
+    );
+  }
+  if (toDelete.length > 0) await deleteDoseLogsBatch(toDelete);
+}
+
 const CALENDAR_LOGS_PAGE_SIZE = 1000;
 
 /**
