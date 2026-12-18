@@ -682,7 +682,7 @@ export default function DashboardScreen() {
                       label="Log dose"
                       variant="secondary"
                       size="compact"
-                      onPress={() => router.push(`/medications/${med.id}?action=logDose`)}
+                      onPress={() => router.push(`/medications/${med.id}?action=logDose`, { withAnchor: true })}
                     />
                   </View>
                 ))}

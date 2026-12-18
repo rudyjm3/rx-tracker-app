@@ -93,7 +93,7 @@ function RootNavigation() {
         setActiveProfileId(med.profile_id);
         router.navigate('/');
       } catch {
-        router.push(`/medications/${medicationId}`);
+        router.push(`/medications/${medicationId}`, { withAnchor: true });
       }
     });
     return unsubscribe;
