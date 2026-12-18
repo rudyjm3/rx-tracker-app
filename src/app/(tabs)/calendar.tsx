@@ -330,7 +330,7 @@ export default function CalendarScreen() {
               onLogMissedSlot={(name, date, target) => setLoggingMissed({ name, date, target, single: true })}
               onLogAsNeeded={(medicationId, date) => {
                 setSelectedDate(null);
-                router.push(`/medications/${medicationId}?action=logDose&date=${date}`);
+                router.push(`/medications/${medicationId}?action=logDose&date=${date}`, { withAnchor: true });
               }}
             />
           </ScrollView>

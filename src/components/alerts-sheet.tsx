@@ -50,7 +50,7 @@ export function AlertsSheet({
                 accessibilityLabel={`Refill ${medication.name}`}
                 onPress={() => {
                   onClose();
-                  router.push(`/medications/${medication.id}?action=refill`);
+                  router.push(`/medications/${medication.id}?action=refill`, { withAnchor: true });
                 }}
               />
               <Pressable

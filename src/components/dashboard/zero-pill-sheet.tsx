@@ -95,7 +95,7 @@ export function ZeroPillSheet({
         className="mt-2 min-h-11 justify-center self-start"
         onPress={() => {
           onCancelDose();
-          router.push(`/medications/${medication.id}?action=refill`);
+          router.push(`/medications/${medication.id}?action=refill`, { withAnchor: true });
         }}>
         <Text className="text-sm font-medium text-brand-deep-blue dark:text-brand-cyan">Log refill instead</Text>
       </Pressable>

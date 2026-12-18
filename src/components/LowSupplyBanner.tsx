@@ -101,7 +101,7 @@ function ReminderCard({
               className="min-h-11 flex-row items-center gap-1 self-start rounded-full border border-white/30 bg-white/15 px-4 active:bg-white/25"
               accessibilityRole="button"
               accessibilityLabel={`Refill ${medication.name}`}
-              onPress={() => router.push(`/medications/${medication.id}?action=refill`)}>
+              onPress={() => router.push(`/medications/${medication.id}?action=refill`, { withAnchor: true })}>
               <Text className="text-sm font-bold text-white dark:text-white">Refill</Text>
               <Ionicons name="chevron-forward" size={14} color="#FFFFFF" />
             </Pressable>
