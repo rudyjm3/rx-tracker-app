@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, View } from 'react-native';
+import { useWindowDimensions, ActivityIndicator, Pressable, RefreshControl, ScrollView, View } from 'react-native';
 
 import { TrendChart } from '@/components/TrendChart';
 import { Button } from '@/components/ui/button';
@@ -27,35 +27,50 @@ import {
   createStandaloneLog,
   deleteMoodTag,
   deleteStandaloneLog,
-  getHistory,
   getMoodTags,
-  getTrend,
   medicationTracksMood,
   medicationTracksPain,
-  RANGE_OPTIONS,
-  rangeDatesForDays,
   renameMoodTag,
   setMoodTagAlwaysShow,
   updateStandaloneLog,
-  type RangeDays,
   type StandaloneHistoryEntry,
-  type TrendPoint,
   type WellbeingMetric,
 } from '@/lib/pain-mood';
 import type { Medication, MoodTag } from '@/lib/types/medications';
-import { localDateString } from '@/lib/utils';
-
-// `undefined` = merged "All" feed (this tab's default, unlike web's
-// MedicationSelector which defaults to "Independent"); `null` = web's
-// "Independent" (standalone-only); a string = one medication's dose-linked
-// entries only. See lib/pain-mood.ts's getHistory/getTrend doc comments.
-type MedicationFilter = string | null | undefined;
+import { formatMedicationNameDose } from '@/lib/utils';
+import { WellbeingReport } from '@/components/wellbeing-report';
+import { DateField } from '@/components/ui/date-field';
+import { usePeriod, useTrend, type Controls } from '@/lib/use-wellbeing';
+import { loadReadings } from '@/lib/wellbeing-data';
+import {
+  dateLabel,
+  keyOf,
+  matches,
+  titleFor,
+  modes,
+  ranges,
+  type Data,
+  type Reading,
+  type Mode,
+} from '@/lib/wellbeing';
 
 const DEFAULT_LEVEL = 5;
-const DEFAULT_RANGE_DAYS: RangeDays = 7;
-
 export default function PainMoodScreen() {
-  const { activeProfileId } = useActiveProfile();
+  const { activeProfileId, loading } = useActiveProfile();
+  if (loading) return <ActivityIndicator />;
+  return <ProfileScreen key={activeProfileId ?? 'owner'} />;
+}
+function ProfileScreen() {
+  const { activeProfileId, activeProfile } = useActiveProfile();
+  const { metric } = useLocalSearchParams<{ metric?: string }>();
+  const controls = usePeriod(metric === 'mood' ? 'mood' : 'pain');
+  const [seen, setSeen] = useState(metric);
+  if (seen !== metric) {
+    setSeen(metric);
+    if (metric === 'mood' || metric === 'pain') controls.setMode(metric);
+  }
+  const page = useRef<ScrollView>(null);
+  const scrollTo = useCallback((y: number) => page.current?.scrollTo({ y, animated: true }), []);
   const [trackPain, setTrackPain] = useState(false);
   const [trackMood, setTrackMood] = useState(false);
   const [painLevel, setPainLevel] = useState(DEFAULT_LEVEL);
@@ -68,160 +83,69 @@ export default function PainMoodScreen() {
   const [manageTagsOpen, setManageTagsOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<StandaloneHistoryEntry | null>(null);
 
-  const [history, setHistory] = useState<StandaloneHistoryEntry[]>([]);
+  const [data, setData] = useState<Data | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // The More menu opens this screen as "Pain Tracking" (?metric=pain) or
-  // "Mood & Wellbeing" (?metric=mood).
-  const { metric: metricParam } = useLocalSearchParams<{ metric?: string }>();
-  const [trendMetric, setTrendMetric] = useState<WellbeingMetric>(metricParam === 'mood' ? 'mood' : 'pain');
-  // This tab stays mounted, so follow the param when it changes (adjusting
-  // state during render rather than in an effect).
-  const [seenMetricParam, setSeenMetricParam] = useState(metricParam);
-  if (metricParam !== seenMetricParam) {
-    setSeenMetricParam(metricParam);
-    if (metricParam === 'mood' || metricParam === 'pain') setTrendMetric(metricParam);
-  }
-  const [trendRangeDays, setTrendRangeDays] = useState<RangeDays>(DEFAULT_RANGE_DAYS);
-  const [moodChartScheme, setMoodChartSchemeState] = useState<MoodChartScheme>('classic');
-  const [trendPoints, setTrendPoints] = useState<TrendPoint[]>([]);
-  const [trendLoading, setTrendLoading] = useState(true);
-  const [trendError, setTrendError] = useState<string | null>(null);
-
+  const [scheme, setScheme] = useState<MoodChartScheme>('classic');
   const [medications, setMedications] = useState<Medication[]>([]);
-  const [medicationFilter, setMedicationFilter] = useState<MedicationFilter>(undefined);
-
-  // Medications that can produce dose-linked entries for the metric
-  // currently shown — mirrors web's MedicationSelector, which only lists
-  // medications tracking the page's own metric.
-  const filterableMedications = medications.filter((m) =>
-    trendMetric === 'pain' ? medicationTracksPain(m) : medicationTracksMood(m),
-  );
-
-  // If the metric toggle changes and the selected medication no longer
-  // tracks that metric, fall back to "All" rather than silently querying a
-  // filter that can never match — adjusted during render (not an effect)
-  // per this codebase's established pattern for props/state-driven resets.
-  if (
-    typeof medicationFilter === 'string' &&
-    !filterableMedications.some((m) => m.id === medicationFilter)
-  ) {
-    setMedicationFilter(undefined);
-  }
-
-  // See the Dashboard's identical guard: bumped on every load() call so a
-  // slower, stale response (e.g. from a profile that's no longer selected)
-  // can't overwrite state a newer call already set.
+  const {
+    period: { start, end },
+    valid,
+  } = controls;
+  const name = activeProfile?.display_name;
   const requestIdRef = useRef(0);
-
-  // Always holds the latest activeProfileId, independent of any async
-  // closure's stale snapshot of it — read by handleSave below to detect a
-  // profile switch that happened mid-save.
-  const activeProfileIdRef = useRef(activeProfileId);
-  useEffect(() => {
-    activeProfileIdRef.current = activeProfileId;
-  }, [activeProfileId]);
-
-  // Populated by load() below, keyed by the profile it was resolved for —
-  // read by loadTrend so it can skip re-resolving the same profile's
-  // medication ids a third time. Deliberately a ref (not state): its only
-  // consumer reads it inside an async callback, not during render, so it
-  // doesn't need to trigger a re-render or be a hook dependency.
-  const medicationIdsRef = useRef<{ profileId?: string | null; ids: string[] }>({
-    profileId: undefined,
-    ids: [],
-  });
-
-  const load = useCallback(async (isRefresh = false) => {
-    const requestId = ++requestIdRef.current;
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setLoadError(null);
-    try {
-      // Resolved first (rather than alongside getHistory below) so its ids
-      // can be handed to getHistory directly instead of getHistory
-      // re-resolving the same profile's medications itself — and cached in
-      // medicationIdsRef for loadTrend to reuse too, since active+inactive
-      // medications don't otherwise change within one profile's session.
-      const [activeMeds, inactiveMeds] = await Promise.all([
-        getActiveMedications(activeProfileId),
-        getInactiveMedications(activeProfileId),
-      ]);
-      if (requestIdRef.current !== requestId) return;
-      const allMeds = [...activeMeds, ...inactiveMeds];
-      const medicationIds = allMeds.map((m) => m.id);
-      medicationIdsRef.current = { profileId: activeProfileId, ids: medicationIds };
-
-      const [tags, entries, scheme] = await Promise.all([
-        getMoodTags(),
-        getHistory(50, activeProfileId, medicationFilter, medicationIds),
-        getMoodChartScheme(),
-      ]);
-      if (requestIdRef.current !== requestId) return;
-      setMoodTags(tags);
-      setHistory(entries);
-      setMoodChartSchemeState(scheme);
-      setMedications(allMeds);
-    } catch (e) {
-      if (requestIdRef.current !== requestId) return;
-      setLoadError(e instanceof Error ? e.message : 'Failed to load pain & mood data');
-    } finally {
-      // Unlike the data above, the loading/refreshing flags aren't scoped
-      // to whichever request is newest — each call only ever owns the one
-      // flag matching its own isRefresh, so it must always release that
-      // flag itself. Gating this on requestId (like the data updates
-      // above) would leave a stale refresh's flag stuck on forever once a
-      // newer call — e.g. from a profile switch — became current.
-      if (isRefresh) setRefreshing(false);
-      else setLoading(false);
-    }
-  }, [activeProfileId, medicationFilter]);
-
-  // load() (and this callback) changes identity whenever activeProfileId
-  // changes, and useFocusEffect re-invokes its callback on identity
-  // changes while the screen is already focused — so switching profiles
-  // from the chip row here reloads immediately, not just the next time
-  // this screen regains focus.
+  const load = useCallback(
+    async (isRefresh = false) => {
+      const requestId = ++requestIdRef.current;
+      setRefreshing(isRefresh);
+      setLoading(!isRefresh);
+      setLoadError(null);
+      try {
+        const [active, inactive, tags, scheme] = await Promise.all([
+          getActiveMedications(activeProfileId),
+          getInactiveMedications(activeProfileId),
+          getMoodTags(),
+          getMoodChartScheme(),
+        ]);
+        if (requestId !== requestIdRef.current) return;
+        const meds = [...active, ...inactive];
+        setMedications(meds);
+        setMoodTags(tags);
+        setScheme(scheme);
+        const readings = valid ? await loadReadings(activeProfileId, name, meds, { start, end }) : null;
+        if (requestId === requestIdRef.current) setData(readings);
+      } catch {
+        if (requestId === requestIdRef.current) {
+          setData(null);
+          setLoadError('Could not load readings. Pull down to retry.');
+        }
+      } finally {
+        if (requestId === requestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [activeProfileId, name, valid, start, end],
+  );
   useFocusEffect(
     useCallback(() => {
       load();
+      return () => {
+        requestIdRef.current++;
+      };
     }, [load]),
   );
-
-  // Separate requestId guard from `load` above — the trend query is keyed
-  // off metric/range as well as profile, and shouldn't be gated by (or
-  // gate) the history/tags load's own race guard.
-  const trendRequestIdRef = useRef(0);
-
-  const loadTrend = useCallback(async () => {
-    const requestId = ++trendRequestIdRef.current;
-    setTrendLoading(true);
-    setTrendError(null);
-    try {
-      const { start, end } = rangeDatesForDays(trendRangeDays, localDateString());
-      const cachedIds =
-        medicationIdsRef.current.profileId === activeProfileId ? medicationIdsRef.current.ids : undefined;
-      const points = await getTrend(trendMetric, start, end, activeProfileId, medicationFilter, cachedIds);
-      if (trendRequestIdRef.current !== requestId) return;
-      setTrendPoints(points);
-    } catch (e) {
-      if (trendRequestIdRef.current !== requestId) return;
-      setTrendError(e instanceof Error ? e.message : 'Failed to load trend data');
-      setTrendPoints([]);
-    } finally {
-      if (trendRequestIdRef.current !== requestId) return;
-      setTrendLoading(false);
-    }
-  }, [activeProfileId, trendMetric, trendRangeDays, medicationFilter]);
-
-  useFocusEffect(
-    useCallback(() => {
-      loadTrend();
-    }, [loadTrend]),
+  const selectedMedication = medications.find((m) => m.id === controls.filter);
+  const choices = medications.filter(
+    (m) =>
+      medicationTracksPain(m) ||
+      medicationTracksMood(m) ||
+      data?.rows.some((r) => r.medicationId === m.id) ||
+      controls.filter === m.id,
   );
-
   function toggleTag(id: string) {
     setSelectedTagIds((prev) => {
       const next = new Set(prev);
@@ -265,14 +189,7 @@ export default function PainMoodScreen() {
         profileId: profileIdAtSave,
       });
       resetForm();
-      // Skip the reload if the active profile changed while the insert was
-      // in flight — that switch already triggered its own load() for the
-      // new profile, and this stale one (still scoped to profileIdAtSave)
-      // would otherwise win the requestId race and show the old profile's
-      // history under the new profile's chip.
-      if (activeProfileIdRef.current === profileIdAtSave) {
-        await Promise.all([load(true), loadTrend()]);
-      }
+      await load(true);
     } catch (e) {
       setFormError(e instanceof Error ? e.message : 'Failed to save entry');
     } finally {
@@ -282,6 +199,7 @@ export default function PainMoodScreen() {
 
   return (
     <Screen
+      scrollRef={page}
       keyboardShouldPersistTaps="handled"
       contentClassName="gap-6"
       refreshControl={
@@ -289,10 +207,10 @@ export default function PainMoodScreen() {
           refreshing={refreshing}
           onRefresh={() => {
             load(true);
-            loadTrend();
           }}
         />
-      }>
+      }
+    >
       <ScreenTitle>Pain & Mood</ScreenTitle>
 
       <Card className="gap-3">
@@ -301,23 +219,42 @@ export default function PainMoodScreen() {
 
         <SwitchRow label="Log pain" value={trackPain} onValueChange={setTrackPain} />
         {trackPain ? (
-          <LevelBlock label="Pain level" hint="(1 = minimal — 10 = severe)" metric="pain" value={painLevel} onChange={setPainLevel} />
+          <LevelBlock
+            label="Pain level"
+            hint="(1 = minimal — 10 = severe)"
+            metric="pain"
+            value={painLevel}
+            onChange={setPainLevel}
+          />
         ) : null}
 
         <SwitchRow label="Log mood" value={trackMood} onValueChange={setTrackMood} />
         {trackMood ? (
           <>
-            <LevelBlock label="Mood level" hint="(1 = very low — 10 = excellent)" metric="mood" value={moodLevel} onChange={setMoodLevel} />
+            <LevelBlock
+              label="Mood level"
+              hint="(1 = very low — 10 = excellent)"
+              metric="mood"
+              value={moodLevel}
+              onChange={setMoodLevel}
+            />
             <View className="gap-2">
               <View className="flex-row items-center justify-between">
                 <FieldLabel>Tags</FieldLabel>
                 <Pressable className="min-h-11 justify-center" hitSlop={8} onPress={() => setManageTagsOpen(true)}>
-                  <Text className="text-sm font-semibold text-brand-deep-blue dark:text-brand-cyan">Manage tags</Text>
+                  <Text className="text-sm font-semibold text-brand-deep-blue dark:text-brand-cyan">
+                    Manage tags
+                  </Text>
                 </Pressable>
               </View>
               <View className="flex-row flex-wrap gap-1.5">
                 {moodTags.map((tag) => (
-                  <TagPill key={tag.id} label={tag.name} selected={selectedTagIds.has(tag.id)} onPress={() => toggleTag(tag.id)} />
+                  <TagPill
+                    key={tag.id}
+                    label={tag.name}
+                    selected={selectedTagIds.has(tag.id)}
+                    onPress={() => toggleTag(tag.id)}
+                  />
                 ))}
               </View>
             </View>
@@ -325,11 +262,11 @@ export default function PainMoodScreen() {
         ) : null}
 
         <LimitedNoteField
-            label={<FieldLabel>Note (optional)</FieldLabel>}
-            value={note}
-            onChangeText={setNote}
-            placeholder="How are you feeling?"
-          />
+          label={<FieldLabel>Note (optional)</FieldLabel>}
+          value={note}
+          onChangeText={setNote}
+          placeholder="How are you feeling?"
+        />
 
         <Button
           label={saving ? 'Saving…' : 'Save entry'}
@@ -341,60 +278,72 @@ export default function PainMoodScreen() {
       </Card>
 
       <View className="gap-3">
-        <SectionTitle>Trend</SectionTitle>
-
+        <SectionTitle>Pain &amp; Mood Trends</SectionTitle>
         <PillTabs
-          tabs={[
-            { value: 'pain', label: 'Pain' },
-            { value: 'mood', label: 'Mood' },
-          ]}
-          value={trendMetric}
-          onChange={setTrendMetric}
+          tabs={(Object.keys(modes) as Mode[]).map((value) => ({ value, label: modes[value] }))}
+          value={controls.mode}
+          onChange={controls.setMode}
         />
-
         <View className="flex-row flex-wrap gap-2">
-          <PillTab label="All" active={medicationFilter === undefined} onPress={() => setMedicationFilter(undefined)} />
-          <PillTab label="Independent" active={medicationFilter === null} onPress={() => setMedicationFilter(null)} />
-          {filterableMedications.map((med) => (
-            <PillTab key={med.id} label={med.name} active={medicationFilter === med.id} onPress={() => setMedicationFilter(med.id)} />
+          {[
+            { id: 'all', label: 'All' },
+            { id: 'independent', label: 'Independent' },
+            ...choices.map((m) => ({ id: m.id, label: formatMedicationNameDose(m) })),
+          ].map(({ id, label }) => (
+            <PillTab
+              key={id}
+              label={label}
+              active={controls.filter === id}
+              onPress={() => controls.setFilter(id)}
+            />
           ))}
         </View>
-
         <PillTabs
           variant="range"
-          tabs={RANGE_OPTIONS.map((opt) => ({ value: String(opt.days), label: opt.label }))}
-          value={String(trendRangeDays)}
-          onChange={(v) => setTrendRangeDays(Number(v) as RangeDays)}
+          tabs={ranges.map((value) => ({ value, label: value }))}
+          value={controls.range}
+          onChange={controls.setRange}
         />
-
-        {trendError ? <Text className="text-sm text-status-danger dark:text-status-danger">{trendError}</Text> : null}
-
-        <Card className="p-3">
-          {trendLoading ? (
-            <ActivityIndicator className="my-8" />
-          ) : (
-            <TrendChart metric={trendMetric} points={trendPoints} rangeDays={trendRangeDays} moodChartScheme={moodChartScheme} />
-          )}
-        </Card>
-      </View>
-
-      <View className="gap-3">
-        <SectionTitle>Recent entries</SectionTitle>
-
-        {loadError ? <Text className="text-sm text-status-danger dark:text-status-danger">{loadError}</Text> : null}
-
-        {loading ? (
-          <ActivityIndicator className="my-4" />
-        ) : history.length === 0 ? (
-          <Text muted className="text-sm">
-            No entries yet. Log a pain or mood level above.
-          </Text>
-        ) : (
-          history.map((entry) => <HistoryCard key={entry.id} entry={entry} onEdit={() => setEditingEntry(entry)} />)
+        {controls.range === 'Custom' && (
+          <View className="gap-2">
+            {(['start', 'end'] as const).map((k) => (
+              <DateField
+                key={k}
+                label={k === 'start' ? 'From' : 'To'}
+                value={controls.custom[k]}
+                maximumDate={new Date()}
+                onChange={(d) => controls.setCustom({ ...controls.custom, [k]: d })}
+              />
+            ))}
+          </View>
         )}
       </View>
-
-      {manageTagsOpen ? <ManageTagsSheet tags={moodTags} onClose={() => setManageTagsOpen(false)} onChanged={() => load()} /> : null}
+      {!valid ? (
+        <Text>Choose a valid date range ending today or earlier.</Text>
+      ) : loadError ? (
+        <Callout kind="danger">{loadError}</Callout>
+      ) : loading || !data ? (
+        <ActivityIndicator />
+      ) : (
+        <TrendResults
+          key={controls.resetKey}
+          controls={controls}
+          data={data}
+          scheme={scheme}
+          scope={
+            selectedMedication
+              ? formatMedicationNameDose(selectedMedication)
+              : controls.filter === 'all'
+                ? 'All medications and independent readings'
+                : 'Independent'
+          }
+          onEdit={setEditingEntry}
+          scrollTo={scrollTo}
+        />
+      )}
+      {manageTagsOpen ? (
+        <ManageTagsSheet tags={moodTags} onClose={() => setManageTagsOpen(false)} onChanged={() => load()} />
+      ) : null}
 
       {editingEntry ? (
         <EditEntrySheet
@@ -403,11 +352,11 @@ export default function PainMoodScreen() {
           onClose={() => setEditingEntry(null)}
           onSaved={async () => {
             setEditingEntry(null);
-            await Promise.all([load(true), loadTrend()]);
+            await load(true);
           }}
           onDeleted={async () => {
             setEditingEntry(null);
-            await Promise.all([load(true), loadTrend()]);
+            await load(true);
           }}
         />
       ) : null}
@@ -475,9 +424,7 @@ function ManageTagsSheet({
     setBusyId(tag.id);
     try {
       await setMoodTagAlwaysShow(tag.id, !tag.always_show);
-      setLocalTags((prev) =>
-        prev.map((t) => (t.id === tag.id ? { ...t, always_show: !t.always_show } : t)),
-      );
+      setLocalTags((prev) => prev.map((t) => (t.id === tag.id ? { ...t, always_show: !t.always_show } : t)));
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't update tag");
@@ -522,7 +469,10 @@ function ManageTagsSheet({
             </Text>
           ) : null}
           {localTags.map((tag) => (
-            <View key={tag.id} className="gap-1 rounded-control border border-brand-border p-2 dark:border-night-border">
+            <View
+              key={tag.id}
+              className="gap-1 rounded-control border border-brand-border p-2 dark:border-night-border"
+            >
               <View className="flex-row items-center justify-between gap-3">
                 {editingId === tag.id ? (
                   <Input
@@ -538,12 +488,24 @@ function ManageTagsSheet({
                   </Pressable>
                 )}
                 {editingId === tag.id ? (
-                  <Pressable className="min-h-11 justify-center" onPress={() => handleRename(tag.id)} disabled={busyId === tag.id} hitSlop={8}>
+                  <Pressable
+                    className="min-h-11 justify-center"
+                    onPress={() => handleRename(tag.id)}
+                    disabled={busyId === tag.id}
+                    hitSlop={8}
+                  >
                     <Text className="text-sm font-semibold text-brand-deep-blue dark:text-brand-cyan">Save</Text>
                   </Pressable>
                 ) : (
-                  <Pressable className="min-h-11 justify-center" onPress={() => confirmDelete(tag)} disabled={busyId === tag.id} hitSlop={8}>
-                    <Text className="text-sm font-semibold text-status-danger dark:text-status-danger">Delete</Text>
+                  <Pressable
+                    className="min-h-11 justify-center"
+                    onPress={() => confirmDelete(tag)}
+                    disabled={busyId === tag.id}
+                    hitSlop={8}
+                  >
+                    <Text className="text-sm font-semibold text-status-danger dark:text-status-danger">
+                      Delete
+                    </Text>
                   </Pressable>
                 )}
               </View>
@@ -560,8 +522,20 @@ function ManageTagsSheet({
       </ScrollView>
 
       <View className="mt-3 flex-row items-center gap-2">
-        <Input className="flex-1" value={newTagName} onChangeText={setNewTagName} placeholder="New tag name" onSubmitEditing={handleAdd} />
-        <Button label="Add" loading={adding} disabled={!newTagName.trim()} onPress={handleAdd} className="min-w-[72px]" />
+        <Input
+          className="flex-1"
+          value={newTagName}
+          onChangeText={setNewTagName}
+          placeholder="New tag name"
+          onSubmitEditing={handleAdd}
+        />
+        <Button
+          label="Add"
+          loading={adding}
+          disabled={!newTagName.trim()}
+          onPress={handleAdd}
+          className="min-w-[72px]"
+        />
       </View>
 
       <Button label="Done" variant="ghost" className="mt-3" onPress={onClose} />
@@ -648,23 +622,44 @@ function EditEntrySheet({
       <ScrollView keyboardShouldPersistTaps="handled" className="max-h-[560px]">
         <Text className="mb-3 text-lg font-bold text-brand-navy dark:text-white">Edit entry</Text>
 
-        {formError ? <Callout kind="danger" className="mb-3">{formError}</Callout> : null}
+        {formError ? (
+          <Callout kind="danger" className="mb-3">
+            {formError}
+          </Callout>
+        ) : null}
 
         <View className="gap-3">
           <SwitchRow label="Log pain" value={trackPain} onValueChange={setTrackPain} />
           {trackPain ? (
-            <LevelBlock label="Pain level" hint="(1 = minimal — 10 = severe)" metric="pain" value={painLevel} onChange={setPainLevel} />
+            <LevelBlock
+              label="Pain level"
+              hint="(1 = minimal — 10 = severe)"
+              metric="pain"
+              value={painLevel}
+              onChange={setPainLevel}
+            />
           ) : null}
 
           <SwitchRow label="Log mood" value={trackMood} onValueChange={setTrackMood} />
           {trackMood ? (
             <>
-              <LevelBlock label="Mood level" hint="(1 = very low — 10 = excellent)" metric="mood" value={moodLevel} onChange={setMoodLevel} />
+              <LevelBlock
+                label="Mood level"
+                hint="(1 = very low — 10 = excellent)"
+                metric="mood"
+                value={moodLevel}
+                onChange={setMoodLevel}
+              />
               <View className="gap-2">
                 <FieldLabel>Tags</FieldLabel>
                 <View className="flex-row flex-wrap gap-1.5">
                   {moodTags.map((tag) => (
-                    <TagPill key={tag.id} label={tag.name} selected={selectedTagIds.has(tag.id)} onPress={() => toggleTag(tag.id)} />
+                    <TagPill
+                      key={tag.id}
+                      label={tag.name}
+                      selected={selectedTagIds.has(tag.id)}
+                      onPress={() => toggleTag(tag.id)}
+                    />
                   ))}
                 </View>
               </View>
@@ -680,7 +675,13 @@ function EditEntrySheet({
         </View>
 
         <View className="mt-4 flex-row gap-2">
-          <Button label="Cancel" variant="ghost" className="flex-1" onPress={onClose} disabled={saving || deleting} />
+          <Button
+            label="Cancel"
+            variant="ghost"
+            className="flex-1"
+            onPress={onClose}
+            disabled={saving || deleting}
+          />
           <Button
             label={saving ? 'Saving…' : 'Save'}
             className="flex-1"
@@ -690,8 +691,14 @@ function EditEntrySheet({
           />
         </View>
 
-        <Pressable onPress={handleDelete} disabled={saving || deleting} className="mt-2 min-h-11 items-center justify-center">
-          <Text className="text-sm font-semibold text-status-danger dark:text-status-danger">{deleting ? 'Deleting…' : 'Delete entry'}</Text>
+        <Pressable
+          onPress={handleDelete}
+          disabled={saving || deleting}
+          className="mt-2 min-h-11 items-center justify-center"
+        >
+          <Text className="text-sm font-semibold text-status-danger dark:text-status-danger">
+            {deleting ? 'Deleting…' : 'Delete entry'}
+          </Text>
         </Pressable>
       </ScrollView>
     </Sheet>
@@ -725,9 +732,186 @@ function LevelBlock({
   );
 }
 
-function HistoryCard({ entry, onEdit }: { entry: StandaloneHistoryEntry; onEdit: () => void }) {
+function TrendResults({
+  controls,
+  data,
+  scope,
+  scheme,
+  onEdit,
+  scrollTo,
+}: {
+  controls: Controls;
+  data: Data;
+  scope: string;
+  scheme: MoodChartScheme;
+  onEdit: (e: StandaloneHistoryEntry) => void;
+  scrollTo: (y: number) => void;
+}) {
+  const model = useTrend(data, controls, scope);
+  const { chart, full, visible, selection, index, expanded } = model;
+  const [showNotes, setShowNotes] = useState(false);
+  const notes = data.rows.filter(
+    (r) =>
+      r.pain == null &&
+      r.mood == null &&
+      r.note &&
+      (controls.filter === 'all' || controls.filter === r.medicationId),
+  );
+  const [reportOpen, setReportOpen] = useState(false);
+  const list = useRef<ScrollView>(null);
+  const offsets = useRef(new Map<number, number>());
+  const [chartTop, setChartTop] = useState(0);
+  const [historyTop, setHistoryTop] = useState(0);
+  const { height } = useWindowDimensions();
+  useEffect(() => {
+    if (selection && index >= 0) {
+      const y = offsets.current.get(index);
+      if (y !== undefined) list.current?.scrollTo({ y, animated: true });
+      scrollTo(historyTop);
+    } else if (!expanded) list.current?.scrollTo({ y: 0 });
+  }, [selection, index, expanded, historyTop, scrollTo]);
   return (
-    <Card className="gap-1.5 p-3">
+    <>
+      <View onLayout={(e) => setChartTop(e.nativeEvent.layout.y)}>
+        <Card className="gap-3 p-3">
+          <Text className="text-sm font-bold">
+            {dateLabel(chart.start)}
+            {!chart.single && ' – ' + dateLabel(chart.end)}
+          </Text>
+          {selection && !full.single && (
+            <Button size="compact" variant="secondary" label="← Back to trend" onPress={model.reset} />
+          )}
+          {full.rows.length ? (
+            <>
+              <TrendChart
+                key={chart.start + chart.end}
+                chart={chart}
+                jump={model.jump}
+                selection={selection}
+                scheme={scheme}
+              />
+              {chart.series.map((s) => (
+                <Text className="text-sm font-semibold" key={s.metric}>
+                  {s.stat}
+                </Text>
+              ))}
+              {chart.insights ? (
+                <Text muted className="text-sm">
+                  {chart.insights}
+                </Text>
+              ) : null}
+            </>
+          ) : (
+            <Text muted>No readings for this selection.</Text>
+          )}
+          <Button
+            variant="secondary"
+            label={'View ' + titleFor(full.mode).toLowerCase() + ' report'}
+            onPress={() => setReportOpen(true)}
+          />
+        </Card>
+      </View>
+      <View onLayout={(e) => setHistoryTop(e.nativeEvent.layout.y)} className="gap-2">
+        <View className="flex-row flex-wrap items-center justify-between">
+          <SectionTitle>{titleFor(full.mode) + ' log history'}</SectionTitle>
+          {full.rows.length > 10 && (
+            <Button
+              size="compact"
+              variant="ghost"
+              label={expanded ? 'View less' : 'View more'}
+              onPress={model.toggle}
+            />
+          )}
+        </View>
+        <View className="flex-row items-center justify-between">
+          <Text muted className="text-xs">
+            Showing {visible.length} of {full.rows.length} entries
+          </Text>
+          <Button size="compact" variant="ghost" label="↑ Back to chart" onPress={() => scrollTo(chartTop)} />
+        </View>
+        <ScrollView
+          nestedScrollEnabled
+          ref={list}
+          style={{ maxHeight: height * 0.4 }}
+          contentContainerClassName="gap-2"
+          persistentScrollbar
+        >
+          {visible.map((r, i) => {
+            const selected = matches(r, selection);
+            const entry: StandaloneHistoryEntry = {
+              id: r.id,
+              source: r.source,
+              loggedAt: r.loggedAt,
+              logType: r.pain != null && r.mood != null ? 'both' : r.pain != null ? 'pain' : 'mood',
+              painLevel: r.pain,
+              moodLevel: r.mood,
+              tags: r.tags,
+              note: r.note,
+            };
+            return (
+              <View
+                key={keyOf(r)}
+                onLayout={(e) => {
+                  const y = e.nativeEvent.layout.y;
+                  offsets.current.set(i, y);
+                  if (i === index) list.current?.scrollTo({ y, animated: true });
+                }}
+              >
+                <HistoryCard entry={entry} row={r} selected={selected} onEdit={() => onEdit(entry)} />
+              </View>
+            );
+          })}
+        </ScrollView>
+      </View>
+      {notes.length > 0 && (
+        <View className="gap-2">
+          <Button
+            size="compact"
+            variant="secondary"
+            label={(showNotes ? 'Hide' : 'Show') + ' dose notes without scores (' + notes.length + ')'}
+            onPress={() => setShowNotes(!showNotes)}
+          />
+          {showNotes && (
+            <ScrollView nestedScrollEnabled style={{ maxHeight: height * 0.4 }}>
+              {notes.map((r) => (
+                <Card key={keyOf(r)}>
+                  <Text>
+                    {r.label} · {formatLoggedAt(r.loggedAt)}
+                  </Text>
+                  <Text>{r.note}</Text>
+                </Card>
+              ))}
+            </ScrollView>
+          )}
+        </View>
+      )}
+      {reportOpen && <WellbeingReport model={model} onClose={() => setReportOpen(false)} />}
+    </>
+  );
+}
+
+function HistoryCard({
+  entry,
+  row,
+  selected,
+  onEdit,
+}: {
+  entry: StandaloneHistoryEntry;
+  row: Reading;
+  selected: boolean;
+  onEdit: () => void;
+}) {
+  return (
+    <Card
+      className={cn(
+        'gap-1.5 p-3',
+        selected && 'border-2 border-brand-blue bg-brand-bg dark:border-brand-cyan dark:bg-night-selected',
+      )}
+    >
+      <Text className="text-sm font-semibold">
+        {selected ? 'Selected · ' : ''}
+        {row.label}
+      </Text>
       <View className="flex-row items-center justify-between gap-2">
         <Text muted className="text-xs font-semibold">
           {formatLoggedAt(entry.loggedAt)}

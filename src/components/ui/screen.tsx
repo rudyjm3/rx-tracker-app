@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { ScrollView, View, type RefreshControlProps } from 'react-native';
 import type { Edge } from 'react-native-safe-area-context';
 
@@ -12,6 +12,7 @@ import { SafeArea } from './safe-area';
 // their own header pass `edges={['top','left','right']}`.
 export function Screen({
   children,
+  scrollRef,
   scroll = true,
   refreshControl,
   edges = ['left', 'right'],
@@ -20,6 +21,7 @@ export function Screen({
   keyboardShouldPersistTaps,
 }: {
   children: ReactNode;
+  scrollRef?: Ref<ScrollView>;
   scroll?: boolean;
   refreshControl?: React.ReactElement<RefreshControlProps>;
   edges?: Edge[];
@@ -34,6 +36,7 @@ export function Screen({
       <SafeArea className="flex-1" edges={edges}>
         {scroll ? (
           <ScrollView
+            ref={scrollRef}
             refreshControl={refreshControl}
             keyboardShouldPersistTaps={keyboardShouldPersistTaps}
             contentContainerClassName={cn('gap-4 px-4 pb-10 pt-2', contentClassName)}>

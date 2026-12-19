@@ -60,7 +60,12 @@ const FAQS: { question: string; answer: string }[] = [
   {
     question: 'Can I track pain or mood without taking a dose?',
     answer:
-      'Yes. Open More → Pain Tracking or Mood & Wellbeing. Under Log how you feel, choose what to record, select a level and tap Save entry. In Trend, choose Independent to see entries made separately from doses.',
+      'Yes. Open More → Pain Tracking or Mood & Wellbeing. Under Log how you feel, choose what to record, select a level and tap Save entry. Choose Independent to see readings without a medication.',
+  },
+  {
+    question: 'How do I compare pain and mood or print a report?',
+    answer:
+      'In Pain Tracking or Mood & Wellbeing, choose Compare, a medication filter and a date range. Tap a day to see its readings, then tap a point to find its comments. View more expands the history beyond 10 entries. Open the report to print or share the entire period or the selected day. Review comments and tags before sharing.',
   },
   {
     question: 'Where do I record side effects or notes?',
