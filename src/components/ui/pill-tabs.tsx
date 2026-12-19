@@ -2,12 +2,10 @@ import { Pressable, ScrollView, View } from 'react-native';
 
 import { cn } from '@/lib/cn';
 
-import { GradientFill } from './gradient-fill';
 import { Text } from './text';
 
-// Segmented tabs / range pills (DESIGN.md 6.3). Active = brand gradient with
-// white text; inactive = white + border (page tabs) or `brand-bg` + muted
-// (range pills).
+// Keep a single label child across selection changes. Inserting an absolute
+// gradient beside it can leave the selected tab blank on Android.
 export function PillTab({
   label,
   active,
@@ -34,19 +32,13 @@ export function PillTab({
       className={cn(
         'min-h-9 items-center justify-center overflow-hidden rounded-control',
         range ? 'px-3 py-1.5' : 'min-h-11 px-4 py-2',
-        // Solid fallback so the white label never sits on nothing if the
-        // gradient layer is late to paint after a selection change (Android).
-        active && 'bg-brand-blue',
+        active && 'bg-brand-deep-blue',
         !active && !range && 'border border-brand-border bg-white active:bg-brand-bg dark:border-night-border dark:bg-night-card',
         !active && range && 'bg-brand-bg dark:bg-night-selected',
         disabled && 'opacity-50',
         className,
       )}>
-      {active ? <GradientFill key="active-fill" name="brand" /> : null}
       <Text
-        // Explicit color + stacking: on Android the label could end up hidden
-        // behind (or blended into) the gradient layer after a selection change.
-        style={active ? { color: '#ffffff', zIndex: 1, elevation: 1 } : undefined}
         className={cn(
           'text-sm font-medium',
           active ? 'text-white dark:text-white' : range ? 'text-brand-text-muted dark:text-night-muted' : 'text-brand-text',
