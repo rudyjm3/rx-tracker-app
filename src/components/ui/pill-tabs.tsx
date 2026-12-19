@@ -30,15 +30,23 @@ export function PillTab({
       hitSlop={range ? 6 : 0}
       onPress={onPress}
       className={cn(
-        'min-h-9 items-center justify-center overflow-hidden rounded-control',
-        range ? 'px-3 py-1.5' : 'min-h-11 px-4 py-2',
+        // No `overflow-hidden` (it only clipped the old gradient) and an
+        // identical class shape in every state: page tabs always carry a
+        // border and an `active:` pressed class, so selecting one never adds or
+        // removes a border / pressed-state wrapper around the label. Android
+        // was leaving the selected page tab's label unpainted.
+        'min-h-9 items-center justify-center rounded-control',
+        range ? 'px-3 py-1.5' : 'min-h-11 border px-4 py-2 active:opacity-80',
         active && 'bg-brand-deep-blue',
-        !active && !range && 'border border-brand-border bg-white active:bg-brand-bg dark:border-night-border dark:bg-night-card',
+        active && !range && 'border-brand-deep-blue dark:border-brand-deep-blue',
+        !active && !range && 'border-brand-border bg-white dark:border-night-border dark:bg-night-card',
         !active && range && 'bg-brand-bg dark:bg-night-selected',
         disabled && 'opacity-50',
         className,
       )}>
       <Text
+        // Remount the label when selection flips so Android repaints it.
+        key={active ? 'selected' : 'idle'}
         className={cn(
           'text-sm font-medium',
           active ? 'text-white dark:text-white' : range ? 'text-brand-text-muted dark:text-night-muted' : 'text-brand-text',
