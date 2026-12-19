@@ -1,290 +1,163 @@
-// Hand-rolled SVG trend chart for the Pain & Mood screen — this app has no
-// charting library and no DOM, so rx-tracker-web's TrendChart.tsx (Recharts)
-// isn't portable directly. Behavior (multi-day averages, tap-to-drill into a
-// day, back control, per-prop reset) mirrors that component; the rendering
-// is react-native-svg primitives instead.
 import { useState } from 'react';
-import { LayoutChangeEvent, Pressable, View } from 'react-native';
-import Svg, { Circle, Line as SvgLine, Polyline, Text as SvgText } from 'react-native-svg';
-
+import { View, ScrollView } from 'react-native';
+import Svg, { Circle, Line, Polyline, Text as SvgText } from 'react-native-svg';
 import { Text } from '@/components/ui/text';
-import { Brand } from '@/constants/theme';
+import { Button } from '@/components/ui/button';
 import { useTheme } from '@/hooks/use-theme';
+import { levelColor } from '@/lib/pain-mood';
 import type { MoodChartScheme } from '@/lib/app-settings';
 import {
-  groupDailyAverages,
-  levelColor,
-  type RangeDays,
-  type TrendPoint,
-  type WellbeingMetric,
-} from '@/lib/pain-mood';
-import { minutesToTime, timeToMinutes, to12h } from '@/lib/utils';
+  clock,
+  colors,
+  dateLabel,
+  keyOf,
+  modes,
+  scale,
+  yTicks,
+  type Trend,
+  type Point,
+  type Selection,
+} from '@/lib/wellbeing';
 
-const CHART_HEIGHT = 220;
-const PADDING_LEFT = 32;
-const PADDING_RIGHT = 12;
-const PADDING_TOP = 16;
-const PADDING_BOTTOM = 28;
-const Y_TICKS = [1, 3, 5, 7, 10];
-const Y_MIN = 1;
-const Y_MAX = 10;
-const MAX_X_LABELS = 6;
-
-function yToPixel(level: number, innerHeight: number): number {
-  const ratio = (level - Y_MIN) / (Y_MAX - Y_MIN);
-  return PADDING_TOP + (1 - ratio) * innerHeight;
-}
-
-interface TrendChartProps {
-  metric: WellbeingMetric;
-  points: TrendPoint[];
-  rangeDays: RangeDays;
-  moodChartScheme?: MoodChartScheme;
-}
-
-export function TrendChart({ metric, points, rangeDays, moodChartScheme }: TrendChartProps) {
+export function TrendChart({
+  chart,
+  scheme,
+  jump,
+  selection,
+}: {
+  chart: Trend;
+  scheme: MoodChartScheme;
+  jump: (point: Point) => void;
+  selection: Selection | null;
+}) {
   const theme = useTheme();
-  const [width, setWidth] = useState(0);
-  const [drillDate, setDrillDate] = useState<string | null>(null);
-
-  // Reset the drill-down whenever rangeDays or metric changes — otherwise a
-  // stale drilled-into date from a previous selection would keep showing
-  // under a range/metric it no longer belongs to. Same "reset state during
-  // render" pattern History uses for its profile-switch reset.
-  const [lastKey, setLastKey] = useState(`${metric}:${rangeDays}`);
-  const key = `${metric}:${rangeDays}`;
-  if (key !== lastKey) {
-    setLastKey(key);
-    setDrillDate(null);
+  const [near, setNear] = useState<Point[]>([]);
+  const [showChanges, setShowChanges] = useState(false);
+  const points = chart.series.flatMap((s) => s.points);
+  function choose(p: Point) {
+    const close = points.filter((q) => Math.abs(q.x - p.x) < 12 && Math.abs(q.y - p.y) < 12);
+    if (close.some((q) => q.key !== p.key || q.date !== p.date)) setNear(close);
+    else {
+      setNear([]);
+      jump(p);
+    }
   }
-
-  function handleLayout(e: LayoutChangeEvent) {
-    setWidth(e.nativeEvent.layout.width);
+  function label(p: Point) {
+    const entry = p.key ? chart.rows.find((r) => keyOf(r) === p.key) : null;
+    return (
+      modes[p.metric] +
+      ' ' +
+      Number(p.value.toFixed(1)) +
+      '/10 · ' +
+      (entry ? clock(entry.time) + ' · ' + entry.label : dateLabel(p.date))
+    );
   }
-
-  const showingDay = rangeDays === 0 ? (points[0]?.date ?? null) : drillDate;
-
-  const dayPoints = showingDay
-    ? points
-        .filter((p) => p.date === showingDay)
-        .map((p) => ({ ...p, x: timeToMinutes(p.time) }))
-        .sort((a, b) => a.x - b.x)
-    : [];
-
-  const dailyAverages = showingDay ? [] : groupDailyAverages(points);
-
-  const hasData = showingDay ? dayPoints.length > 0 : dailyAverages.length > 0;
-  const metricLabel = metric === 'pain' ? 'Pain' : 'Mood';
-  const showingDayLabel = showingDay
-    ? new Date(`${showingDay}T00:00:00`).toLocaleDateString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      })
-    : '';
-
-  const innerWidth = Math.max(width - PADDING_LEFT - PADDING_RIGHT, 0);
-  const innerHeight = CHART_HEIGHT - PADDING_TOP - PADDING_BOTTOM;
-
   return (
     <View className="gap-2">
-      {rangeDays > 0 && drillDate && (
-        // "Showing …" banner, DESIGN.md 11: radius 10, brand-bg, 1 px border.
-        <View className="flex-row items-center justify-between gap-2 rounded-control border border-brand-border bg-brand-bg px-3 py-2 dark:border-night-border dark:bg-night-selected">
-          <Text className="text-sm font-semibold">Showing {showingDayLabel}</Text>
-          <Pressable className="min-h-9 justify-center" onPress={() => setDrillDate(null)} hitSlop={8}>
-            <Text className="text-sm font-semibold text-brand-deep-blue dark:text-brand-cyan">← Back to trend</Text>
-          </Pressable>
+      {chart.series.map(({ metric }) => (
+        <View key={metric} className="flex-row items-center gap-2">
+          <Svg width={30} height={6}>
+            <Line
+              x1={0}
+              x2={30}
+              y1={3}
+              y2={3}
+              strokeWidth={3}
+              stroke={colors[metric]}
+              strokeDasharray={metric === 'mood' ? '6 4' : undefined}
+            />
+          </Svg>
+          <Text className="text-xs font-medium">{scale(metric)}</Text>
         </View>
-      )}
-
-      <View onLayout={handleLayout} style={{ height: CHART_HEIGHT }}>
-        {!hasData ? (
-          <View className="flex-1 items-center justify-center px-6">
-            <Text muted className="text-center text-sm">
-              No {metric} level data recorded for this period.
-            </Text>
-          </View>
-        ) : width === 0 ? null : showingDay ? (
-          <Svg width={width} height={CHART_HEIGHT}>
-            {Y_TICKS.map((tick) => {
-              const y = yToPixel(tick, innerHeight);
-              return (
-                <SvgLine
-                  key={tick}
-                  x1={PADDING_LEFT}
-                  y1={y}
-                  x2={width - PADDING_RIGHT}
-                  y2={y}
-                  stroke={theme.border}
-                  strokeWidth={1}
-                />
-              );
-            })}
-            {Y_TICKS.map((tick) => (
-              <SvgText
-                key={tick}
-                x={PADDING_LEFT - 6}
-                y={yToPixel(tick, innerHeight) + 4}
-                fontSize={11}
-                fill={theme.textSecondary}
-                textAnchor="end"
-              >
-                {tick}
-              </SvgText>
-            ))}
-            {[0, 360, 720, 1080, 1440].map((mins) => {
-              const x = PADDING_LEFT + (mins / 1440) * innerWidth;
-              return (
-                <SvgText
-                  key={mins}
-                  x={x}
-                  y={CHART_HEIGHT - PADDING_BOTTOM + 18}
-                  fontSize={10}
-                  fill={theme.textSecondary}
-                  textAnchor="middle"
-                >
-                  {to12h(minutesToTime(mins))}
-                </SvgText>
-              );
-            })}
+      ))}
+      <Svg width="100%" height={200} viewBox="0 0 364 184">
+        {yTicks.map((v) => (
+          <Line key={v} x1={26} x2={338} y1={14 + (10 - v) * 16} y2={14 + (10 - v) * 16} stroke={theme.border} />
+        ))}
+        {yTicks.map((v) => (
+          <SvgText key={v} x={4} y={18 + (10 - v) * 16} fontSize={11} fill={theme.textSecondary}>
+            {v}
+          </SvgText>
+        ))}
+        {chart.ticks.map((t) => (
+          <SvgText key={t.x} x={t.x} y={178} textAnchor="middle" fontSize={11} fill={theme.textSecondary}>
+            {t.label}
+          </SvgText>
+        ))}
+        {!chart.single &&
+          chart.changes.map((c, i) => (
+            <Line key={i} x1={c.x} x2={c.x} y1={6} y2={158} stroke="#9666cb" strokeDasharray="2 3" />
+          ))}
+        {chart.series.map((s) =>
+          s.points.length > 1 ? (
             <Polyline
-              points={dayPoints
-                .map((p) => `${PADDING_LEFT + (p.x / 1440) * innerWidth},${yToPixel(p.level, innerHeight)}`)
-                .join(' ')}
+              key={s.metric}
+              points={s.line}
               fill="none"
-              stroke={Brand.blue}
+              stroke={colors[s.metric]}
               strokeWidth={2}
-              strokeLinejoin="round"
-              strokeLinecap="round"
+              strokeDasharray={s.metric === 'mood' ? '6 4' : undefined}
             />
-            {dayPoints.map((p) => (
-              <Circle
-                key={p.id}
-                cx={PADDING_LEFT + (p.x / 1440) * innerWidth}
-                cy={yToPixel(p.level, innerHeight)}
-                r={5}
-                fill={levelColor(metric, p.level, moodChartScheme)}
-                stroke={theme.background}
-                strokeWidth={2}
-              />
-            ))}
-          </Svg>
-        ) : (
-          <Svg width={width} height={CHART_HEIGHT}>
-            {Y_TICKS.map((tick) => {
-              const y = yToPixel(tick, innerHeight);
-              return (
-                <SvgLine
-                  key={tick}
-                  x1={PADDING_LEFT}
-                  y1={y}
-                  x2={width - PADDING_RIGHT}
-                  y2={y}
-                  stroke={theme.border}
-                  strokeWidth={1}
-                />
-              );
-            })}
-            {Y_TICKS.map((tick) => (
-              <SvgText
-                key={tick}
-                x={PADDING_LEFT - 6}
-                y={yToPixel(tick, innerHeight) + 4}
-                fontSize={11}
-                fill={theme.textSecondary}
-                textAnchor="end"
-              >
-                {tick}
-              </SvgText>
-            ))}
-            {dailyAverages.map((d, i) => {
-              // Cap the number of date labels drawn — one per day would
-              // overlap into an unreadable smear on a phone-width chart
-              // once the range (30/90 days) has more points than fit.
-              const step = Math.max(1, Math.ceil(dailyAverages.length / MAX_X_LABELS));
-              const isLast = i === dailyAverages.length - 1;
-              if (i % step !== 0 && !isLast) return null;
-              const x =
-                dailyAverages.length > 1
-                  ? PADDING_LEFT + (i / (dailyAverages.length - 1)) * innerWidth
-                  : PADDING_LEFT + innerWidth / 2;
-              return (
-                <SvgText
-                  key={d.date}
-                  x={x}
-                  y={CHART_HEIGHT - PADDING_BOTTOM + 18}
-                  fontSize={10}
-                  fill={theme.textSecondary}
-                  textAnchor="middle"
-                >
-                  {d.date.slice(5)}
-                </SvgText>
-              );
-            })}
-            <Polyline
-              points={dailyAverages
-                .map((d, i) => {
-                  const x =
-                    dailyAverages.length > 1
-                      ? PADDING_LEFT + (i / (dailyAverages.length - 1)) * innerWidth
-                      : PADDING_LEFT + innerWidth / 2;
-                  return `${x},${yToPixel(d.level, innerHeight)}`;
-                })
-                .join(' ')}
-              fill="none"
-              stroke={Brand.blue}
-              strokeWidth={2}
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-            {dailyAverages.map((d, i) => {
-              const x =
-                dailyAverages.length > 1
-                  ? PADDING_LEFT + (i / (dailyAverages.length - 1)) * innerWidth
-                  : PADDING_LEFT + innerWidth / 2;
-              const y = yToPixel(d.level, innerHeight);
-              return (
-                <Circle
-                  key={d.date}
-                  // Hit target larger than the visible mark, per the
-                  // dataviz skill's interaction guidance — the visible
-                  // dot stays 10px across, but taps land within ~24px.
-                  cx={x}
-                  cy={y}
-                  r={12}
-                  fill="transparent"
-                  onPress={() => setDrillDate(d.date)}
-                />
-              );
-            })}
-            {dailyAverages.map((d, i) => {
-              const x =
-                dailyAverages.length > 1
-                  ? PADDING_LEFT + (i / (dailyAverages.length - 1)) * innerWidth
-                  : PADDING_LEFT + innerWidth / 2;
-              return (
-                <Circle
-                  key={`dot-${d.date}`}
-                  cx={x}
-                  cy={yToPixel(d.level, innerHeight)}
-                  r={5}
-                  fill={levelColor(metric, d.level, moodChartScheme)}
-                  stroke={theme.background}
-                  strokeWidth={2}
-                  onPress={() => setDrillDate(d.date)}
-                />
-              );
-            })}
-          </Svg>
+          ) : null,
         )}
-      </View>
-
-      {!showingDay && hasData && (
-        <Text muted className="text-xs">
-          Tip: tap a point to see that day&apos;s {metricLabel.toLowerCase()} levels throughout the day.
-        </Text>
+        {points.map((p, i) => (
+          <Circle
+            key={i}
+            cx={p.x}
+            cy={p.y}
+            r={selection?.key && selection.key === p.key ? 7 : 5}
+            fill={chart.mode === 'compare' ? colors[p.metric] : levelColor(p.metric, p.value, scheme)}
+            stroke={theme.background}
+            strokeWidth={1.4}
+          />
+        ))}
+        {points.map((p, i) => (
+          <Circle
+            key={i}
+            cx={p.x}
+            cy={p.y}
+            r={13}
+            fill="transparent"
+            accessible
+            accessibilityLabel={label(p)}
+            onPress={() => choose(p)}
+          />
+        ))}
+      </Svg>
+      {near.length > 0 && (
+        <ScrollView nestedScrollEnabled style={{ maxHeight: 150 }}>
+          <Text muted>Choose a reading</Text>
+          {near.map((p, i) => (
+            <Button
+              key={i}
+              variant="secondary"
+              label={label(p)}
+              onPress={() => {
+                setNear([]);
+                jump(p);
+              }}
+            />
+          ))}
+        </ScrollView>
       )}
+      <Text muted className="text-xs">
+        {chart.explanation}.{' '}
+        {chart.single ? 'Tap a reading to see its log.' : 'Tap a day to see its readings and logs.'}
+      </Text>
+      {chart.changes.length > 0 && (
+        <Button
+          variant="secondary"
+          size="compact"
+          label={(showChanges ? 'Hide' : 'Show') + ' medication changes (' + chart.changes.length + ')'}
+          onPress={() => setShowChanges(!showChanges)}
+        />
+      )}
+      {showChanges &&
+        chart.changes.map((c, i) => (
+          <Text key={i} className="text-sm">
+            {dateLabel(c.date)} · {c.label}
+          </Text>
+        ))}
     </View>
   );
 }
