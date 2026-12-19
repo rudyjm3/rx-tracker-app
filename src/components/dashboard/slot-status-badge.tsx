@@ -6,8 +6,8 @@ import { badgeVariantFor } from './schedule-status';
 
 // Status badge for a resolved slot: "Taken (12 min late)", "Snoozed until
 // 8:15 AM", Missed / Skipped / Taken. Returns null for a plain pending slot.
-export function SlotStatusBadge({ slot, date, graceMinutes }: { slot: DaySlot; date: string; graceMinutes: number }) {
-  const variant = badgeVariantFor(slot, date, graceMinutes);
+export function SlotStatusBadge({ slot, date, lateMinutes }: { slot: DaySlot; date: string; lateMinutes: number }) {
+  const variant = badgeVariantFor(slot, date, lateMinutes);
   if (!variant) return null;
   if (variant === 'snoozed' && slot.postponedUntil) {
     return <Badge variant="snoozed">{`Snoozed until ${formatClockTime(slot.postponedUntil)}`}</Badge>;
@@ -15,7 +15,7 @@ export function SlotStatusBadge({ slot, date, graceMinutes }: { slot: DaySlot; d
   if (variant === 'late') {
     const late = minutesLate(
       { status: slot.status, taken_at: slot.takenAt, scheduled_for_date: date, scheduled_time: slot.scheduledTime },
-      graceMinutes,
+      lateMinutes,
     );
     if (late != null) return <Badge variant="late">{`Taken (${formatLate(late)})`}</Badge>;
   }

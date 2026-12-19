@@ -13,7 +13,7 @@ import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { cn } from '@/lib/cn';
 import { useActiveProfile } from '@/lib/active-profile';
-import { getMissedGraceMinutes } from '@/lib/app-settings';
+import { DEFAULT_LATE_MINUTES, getLateMinutes } from '@/lib/app-settings';
 import { getCalendarLogs, type CalendarLogRow } from '@/lib/dose-logs';
 import { getActiveMedications, getGroupMembers, getGroups, getInactiveMedications } from '@/lib/medications';
 import type { Medication, MedicationGroup } from '@/lib/types/medications';
@@ -45,9 +45,9 @@ function medicationLabel(med: Medication): string {
   return `${med.name}${dose}${inactive}`;
 }
 
-function statusBadge(row: CalendarLogRow, graceMinutes: number): { variant: BadgeVariant; label: string } {
+function statusBadge(row: CalendarLogRow, lateMinutes: number): { variant: BadgeVariant; label: string } {
   if (row.status === 'taken') {
-    const lateMin = minutesLate(row, graceMinutes);
+    const lateMin = minutesLate(row, lateMinutes);
     if (lateMin !== null) return { variant: 'late', label: `Taken (${formatLate(lateMin)})` };
     return { variant: 'taken', label: 'Taken' };
   }
@@ -61,7 +61,7 @@ export default function HistoryScreen() {
   const [selectedMedicationId, setSelectedMedicationId] = useState<string>(ALL_MEDICATIONS);
   const [rangeKey, setRangeKey] = useState<RangeKey>(DEFAULT_RANGE);
   const [logs, setLogs] = useState<CalendarLogRow[]>([]);
-  const [graceMinutes, setGraceMinutes] = useState(60);
+  const [lateMinutes, setLateMinutes] = useState(DEFAULT_LATE_MINUTES);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -107,14 +107,14 @@ export default function HistoryScreen() {
       const medicationIds =
         selectedMedicationId === ALL_MEDICATIONS ? allMeds.map((m) => m.id) : [selectedMedicationId];
       const { startDate, endDate } = rangeForKey(rangeKey);
-      const [logData, grace] = await Promise.all([
+      const [logData, threshold] = await Promise.all([
         getCalendarLogs(startDate, endDate, medicationIds),
-        getMissedGraceMinutes(),
+        getLateMinutes(),
       ]);
       if (requestIdRef.current !== requestId) return;
       // getCalendarLogs sorts oldest-first; History wants most-recent-first.
       setLogs(logData.slice().reverse());
-      setGraceMinutes(grace);
+      setLateMinutes(threshold);
     } catch (e) {
       if (requestIdRef.current !== requestId) return;
       setError(e instanceof Error ? e.message : 'Failed to load history');
@@ -175,7 +175,7 @@ export default function HistoryScreen() {
           }
           contentContainerClassName="gap-2 pb-10"
           renderItem={({ item: row }) => {
-            const badge = statusBadge(row, graceMinutes);
+            const badge = statusBadge(row, lateMinutes);
             return (
               <Pressable accessibilityRole="button" onPress={() => setEditingLog(row)}>
                 <Card flat className="flex-row items-center justify-between gap-2 p-3">

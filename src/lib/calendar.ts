@@ -341,6 +341,7 @@ export function buildDayDetails(
   todayDate: string,
   logs: CalendarLogRow[],
   graceMinutes: number,
+  lateMinutes: number,
   medications: Medication[],
   groups: MedicationGroup[],
   groupMembers: Pick<MedicationGroupMember, "group_id" | "medication_id" | "quantity_per_dose">[],
@@ -549,7 +550,7 @@ export function buildDayDetails(
       day.medications.push(med);
     }
 
-    const lateMin = minutesLate(log, graceMinutes);
+    const lateMin = minutesLate(log, lateMinutes);
     med.total++;
     if (log.status === "taken") {
       med.taken++;

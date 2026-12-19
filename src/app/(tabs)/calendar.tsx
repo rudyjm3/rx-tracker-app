@@ -29,7 +29,7 @@ import {
   type CalendarMonthSummary,
   type CalendarDayDetail,
 } from '@/lib/calendar';
-import { getMissedGraceMinutes } from '@/lib/app-settings';
+import { DEFAULT_LATE_MINUTES, getLateMinutes, getMissedGraceMinutes } from '@/lib/app-settings';
 import { getCalendarLogs, type CalendarLogRow } from '@/lib/dose-logs';
 import {
   getActiveMedications,
@@ -80,6 +80,7 @@ export default function CalendarScreen() {
   const [month, setMonth] = useState(currentMonth());
   const [dayDetails, setDayDetails] = useState<Record<string, CalendarDayDetail>>({});
   const [excludedIds, setExcludedIds] = useState<ReadonlySet<string>>(new Set());
+  const [lateMinutes, setLateMinutes] = useState(DEFAULT_LATE_MINUTES);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -107,12 +108,13 @@ export default function CalendarScreen() {
     setError(null);
     try {
       const b = monthBounds(m);
-      const [activeMeds, inactiveMeds, groups, groupMembers, graceMinutes] = await Promise.all([
+      const [activeMeds, inactiveMeds, groups, groupMembers, graceMinutes, lateThreshold] = await Promise.all([
         getActiveMedications(activeProfileId),
         getInactiveMedications(activeProfileId),
         getGroups(activeProfileId),
         getGroupMembers(),
         getMissedGraceMinutes(),
+        getLateMinutes(),
       ]);
       if (requestIdRef.current !== requestId) return;
       const allMedications: Medication[] = [...activeMeds, ...inactiveMeds];
@@ -129,12 +131,14 @@ export default function CalendarScreen() {
         localDateString(),
         logData,
         graceMinutes,
+        lateThreshold,
         allMedications,
         groups,
         groupMembers as Pick<MedicationGroupMember, 'group_id' | 'medication_id' | 'quantity_per_dose'>[],
         statusEvents,
         doseChanges,
       );
+      setLateMinutes(lateThreshold);
       setDayDetails(details);
       setLogs(withDoseAtDate(logData, doseChanges));
       setMedications(allMedications);
@@ -280,7 +284,7 @@ export default function CalendarScreen() {
                         <PillBottle
                           size={14}
                           color={supplyUrgent ? OUT_OF_STOCK_COLOR : RUNS_OUT_COLOR}
-                          accessibilityLabel={supplyUrgent ? 'Medication out of stock or running out soon' : 'Medication runs out or refill due'}
+                          accessibilityLabel={supplyUrgent ? 'Out of stock, running out soon or refill due soon' : 'Medication runs out or refill due'}
                         />
                       ) : null}
                     </View>
@@ -298,7 +302,23 @@ export default function CalendarScreen() {
         </View>
         <View className="-mt-2 flex-row items-center justify-center gap-1.5">
           <Text className={cn('text-xs font-bold', COUNT_TEXT.late)}>L</Text>
-          <Text muted className="text-xs">Late = taken after grace period</Text>
+          <Text muted className="text-xs">Late = taken more than {lateMinutes} min after scheduled time</Text>
+        </View>
+        <View className="gap-2 border-t border-brand-border pt-3 dark:border-night-border">
+          <Text className="text-xs font-semibold">Estimated run-out or refill date</Text>
+          <View className="flex-row items-start gap-2">
+            <PillBottle size={16} color={RUNS_OUT_COLOR} />
+            <Text muted className="flex-1 text-xs leading-4">
+              Amber — More than {SUPPLY_URGENT_DAYS} days away
+            </Text>
+          </View>
+          <View className="flex-row items-start gap-2">
+            <PillBottle size={16} color={OUT_OF_STOCK_COLOR} />
+            <Text muted className="flex-1 text-xs leading-4">
+              Red — {SUPPLY_URGENT_DAYS} days or less, or already out of stock
+            </Text>
+          </View>
+          <Text muted className="text-xs">Tap a date to see which medications are affected.</Text>
         </View>
       </Card>
 

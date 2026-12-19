@@ -16,8 +16,8 @@ import { SlotStatusBadge } from './slot-status-badge';
 
 // Aggregate badge once every member has a final status: missed > skipped >
 // late > taken (DESIGN.md 12), same precedence as the calendar cells.
-function summaryVariant(members: DaySlot[], date: string, graceMinutes: number): BadgeVariant {
-  const variants = members.map((m) => badgeVariantFor(m, date, graceMinutes));
+function summaryVariant(members: DaySlot[], date: string, lateMinutes: number): BadgeVariant {
+  const variants = members.map((m) => badgeVariantFor(m, date, lateMinutes));
   if (variants.includes('missed')) return 'missed';
   if (variants.includes('skipped')) return 'skipped';
   if (variants.includes('late')) return 'late';
@@ -31,7 +31,7 @@ function summaryVariant(members: DaySlot[], date: string, graceMinutes: number):
 export function GroupDoseCard({
   event,
   date,
-  graceMinutes,
+  lateMinutes,
   actingKey,
   takeAllCount,
   onTakeAll,
@@ -43,7 +43,7 @@ export function GroupDoseCard({
 }: {
   event: NextDoseGroupEvent;
   date: string;
-  graceMinutes: number;
+  lateMinutes: number;
   actingKey: string | null;
   /** How many members a Take All would record (pending + missed non-PRN). */
   takeAllCount: number;
@@ -86,7 +86,7 @@ export function GroupDoseCard({
 
         {allResolved ? (
           <View className="flex-row items-center gap-2">
-            <Badge variant={summaryVariant(members, date, graceMinutes)} />
+            <Badge variant={summaryVariant(members, date, lateMinutes)} />
             {takeAllCount > 0 ? (
               <Button label="Take All" size="compact" disabled={disabled} onPress={() => onTakeAll(event)} />
             ) : null}
@@ -143,10 +143,10 @@ export function GroupDoseCard({
                     <Button label="Snooze" variant="ghost" size="compact" disabled={busy} onPress={() => onSnooze(m)} />
                     <Button label="Skip" variant="secondary" size="compact" disabled={busy} onPress={() => onSkip(m)} />
                   </View>
-                ) : m.status === 'pending' && badgeVariantFor(m, date, graceMinutes) !== 'snoozed' ? (
+                ) : m.status === 'pending' && badgeVariantFor(m, date, lateMinutes) !== 'snoozed' ? (
                   <Badge variant="pending" />
                 ) : (
-                  <SlotStatusBadge slot={m} date={date} graceMinutes={graceMinutes} />
+                  <SlotStatusBadge slot={m} date={date} lateMinutes={lateMinutes} />
                 )}
               </View>
             );

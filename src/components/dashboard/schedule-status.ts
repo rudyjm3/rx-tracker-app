@@ -6,7 +6,7 @@ import { isLate } from '@/lib/utils';
 // actions (or "snoozed" while a snooze is running), the rest map one to one.
 // Same logic as rx-tracker-web's badgeVariantFor, shared by DoseRow and
 // GroupDoseCard's member rows.
-export function badgeVariantFor(slot: DaySlot, date: string, graceMinutes: number): BadgeVariant | null {
+export function badgeVariantFor(slot: DaySlot, date: string, lateMinutes: number): BadgeVariant | null {
   if (slot.status === 'pending') {
     if (slot.postponedUntil && new Date(slot.postponedUntil).getTime() > Date.now()) return 'snoozed';
     return null;
@@ -15,7 +15,7 @@ export function badgeVariantFor(slot: DaySlot, date: string, graceMinutes: numbe
   if (slot.status === 'skipped') return 'skipped';
   const late = isLate(
     { status: slot.status, taken_at: slot.takenAt, scheduled_for_date: date, scheduled_time: slot.scheduledTime },
-    graceMinutes,
+    lateMinutes,
   );
   return late ? 'late' : 'taken';
 }

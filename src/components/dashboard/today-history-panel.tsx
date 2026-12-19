@@ -11,7 +11,6 @@ import { MedName } from '@/components/ui/med-name';
 import { PanelTitle } from '@/components/ui/screen-title';
 import { ScoreBadge } from '@/components/ui/score-badge';
 import { Text } from '@/components/ui/text';
-import { getMissedGraceMinutes } from '@/lib/app-settings';
 import { getCalendarLogs, type CalendarLogRow } from '@/lib/dose-logs';
 import { getInactiveMedications } from '@/lib/medications';
 import type { Medication, MedicationGroup } from '@/lib/types/medications';
@@ -19,8 +18,8 @@ import { formatLate, isLate, minutesLate, to12h } from '@/lib/utils';
 
 const COLLAPSED_COUNT = 4;
 
-function badgeVariantFor(row: CalendarLogRow, graceMinutes: number): BadgeVariant {
-  if (row.status === 'taken') return isLate(row, graceMinutes) ? 'late' : 'taken';
+function badgeVariantFor(row: CalendarLogRow, lateMinutes: number): BadgeVariant {
+  if (row.status === 'taken') return isLate(row, lateMinutes) ? 'late' : 'taken';
   return row.status;
 }
 
@@ -37,6 +36,7 @@ export function TodayHistoryPanel({
   medications,
   groups,
   groupMembers,
+  lateMinutes,
   refreshKey,
 }: {
   date: string;
@@ -46,11 +46,11 @@ export function TodayHistoryPanel({
   medications: Medication[];
   groups: MedicationGroup[];
   groupMembers: GroupMemberRow[];
+  lateMinutes: number;
   refreshKey: unknown;
 }) {
   const [inactive, setInactive] = useState<Medication[]>([]);
   const [rows, setRows] = useState<CalendarLogRow[]>([]);
-  const [graceMinutes, setGraceMinutes] = useState(60);
   const [newestFirst, setNewestFirst] = useState(true);
   const [showAll, setShowAll] = useState(false);
   const [editing, setEditing] = useState<CalendarLogRow | null>(null);
@@ -74,15 +74,12 @@ export function TodayHistoryPanel({
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      medicationIds.length > 0 ? getCalendarLogs(date, date, medicationIds) : Promise.resolve([] as CalendarLogRow[]),
-      getMissedGraceMinutes(),
-    ])
-      .then(([logs, grace]) => {
+    const request = medicationIds.length > 0 ? getCalendarLogs(date, date, medicationIds) : Promise.resolve([]);
+    request
+      .then((logs) => {
         if (cancelled) return;
         // getCalendarLogs sorts oldest-first.
         setRows(logs);
-        setGraceMinutes(grace);
       })
       .catch(() => undefined);
     return () => {
@@ -121,7 +118,7 @@ export function TodayHistoryPanel({
       ) : (
         <View className="gap-2">
           {visible.map((row) => {
-            const lateMin = row.status === 'taken' ? minutesLate(row, graceMinutes) : null;
+            const lateMin = row.status === 'taken' ? minutesLate(row, lateMinutes) : null;
             const medication = allMedications.find((m) => m.id === row.medication_id);
             const isSystemNote = row.note.startsWith('Auto-');
             return (
@@ -148,7 +145,7 @@ export function TodayHistoryPanel({
                   </View>
                 </View>
                 <View className="items-end gap-1">
-                  <Badge variant={badgeVariantFor(row, graceMinutes)}>
+                  <Badge variant={badgeVariantFor(row, lateMinutes)}>
                     {row.status === 'taken' && lateMin !== null ? `Taken (${formatLate(lateMin)})` : undefined}
                   </Badge>
                   {medication?.active ? (
