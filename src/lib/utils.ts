@@ -65,22 +65,17 @@ interface LateCheckLog {
   scheduled_time: string;
 }
 
-export function isLate(log: LateCheckLog, graceMinutes: number): boolean {
-  if (log.status !== "taken" || !log.taken_at) return false;
-  const scheduled = new Date(`${log.scheduled_for_date}T${log.scheduled_time}`);
-  const threshold = new Date(scheduled.getTime() + graceMinutes * 60000);
-  return new Date(log.taken_at) > threshold;
+export function isLate(log: LateCheckLog, lateMinutes: number): boolean {
+  return minutesLate(log, lateMinutes) !== null;
 }
 
-// How many minutes past the grace threshold a taken dose was logged, or
-// null if it wasn't late (or isn't a taken dose). Used where the actual
-// "Xmins late" label is shown, not just a late/on-time boolean.
-export function minutesLate(log: LateCheckLog, graceMinutes: number): number | null {
+// The threshold controls whether to flag the dose. Show the full delay
+// from its scheduled time, so 8:20 for an 8:00 dose reads "20mins late".
+export function minutesLate(log: LateCheckLog, lateMinutes: number): number | null {
   if (log.status !== "taken" || !log.taken_at) return null;
   const scheduled = new Date(`${log.scheduled_for_date}T${log.scheduled_time}`);
-  const threshold = new Date(scheduled.getTime() + graceMinutes * 60000);
-  const diffMs = new Date(log.taken_at).getTime() - threshold.getTime();
-  return diffMs > 0 ? Math.ceil(diffMs / 60000) : null;
+  const delay = new Date(log.taken_at).getTime() - scheduled.getTime();
+  return delay > lateMinutes * 60000 ? Math.ceil(delay / 60000) : null;
 }
 
 // Wall-clock time (12h) a timestamp falls on, in the device's local

@@ -6,37 +6,76 @@ import { Screen } from '@/components/ui/screen';
 import { ScreenTitle } from '@/components/ui/screen-title';
 import { Text } from '@/components/ui/text';
 
-// Port of rx-tracker-web's app/help/page.tsx FAQ content, verbatim —
-// answers to the same questions, since the underlying features (dose
-// reminders/snoozing, inventory/refills, adherence, family profiles) work
-// identically on both platforms. The one difference: this app has no
-// Export feature yet (see AGENTS.md/task notes), so that FAQ entry is
-// left out here rather than describing a screen that doesn't exist.
 const FAQS: { question: string; answer: string }[] = [
   {
-    question: 'What does RxTracker do?',
+    question: 'How do I add a medication?',
     answer:
-      "RxTracker helps you keep track of medications, supplements, and OTC products — reminding you when a dose is due, logging whether it was taken, skipped, or missed, and tracking how much supply you have on hand. It also lets you log pain and mood alongside doses and manage a family of profiles from one account.",
+      'Open Medications and tap + Add medication. Enter the name and dose, then set the schedule or choose As needed (PRN). Tap Next to review the remaining options and Create to finish. Use Save draft if you need to check a detail first.',
   },
   {
-    question: 'How do dose reminders and snoozing work?',
+    question: 'How do I log a dose?',
     answer:
-      "Each medication has one or more scheduled times (fixed times of day, or a repeating interval). When a dose becomes due, it appears on your dashboard's Today's schedule with Take, Skip, and Snooze actions. Snoozing postpones the reminder by your chosen duration (5, 10, 15, or 30 minutes by default — set the default under Settings). If a dose isn't logged within your configured grace period after its scheduled time (also set under Settings, default 60 minutes), it's marked missed automatically.",
+      'On the Dashboard, find the dose under Today’s schedule. Tap Take to record it or Skip to mark it skipped. If asked for the actual time, enter when you took it. For an as-needed medication, find it under As needed and tap Log dose.',
   },
   {
-    question: 'How does inventory tracking and refill logging work?',
+    question: 'How do I turn on reminders or snooze a dose?',
     answer:
-      "When inventory tracking is enabled for a medication, RxTracker deducts the dose quantity from your on-hand count each time you log a dose as taken. When you refill a prescription, log the refill from the medication's actions menu with the date and new amount — RxTracker updates your current supply and remembers the refill in that medication's history. If your count ever drifts from reality (a manual pill count, for example), use Adjust Quantity to correct it without recording it as a refill. A medication nearing its low-supply threshold shows a refill reminder on the dashboard.",
+      'Go to More → Settings and turn on Enable medication reminders. Allow notifications on your phone. If permission was denied, tap Open Settings. On the Dashboard, tap Snooze and choose a delay. Snoozing leaves the dose pending.',
   },
   {
-    question: 'What does "adherence" mean and how is it calculated?',
+    question: 'Why is a dose marked missed or late?',
     answer:
-      "Adherence is the share of your required doses that you actually took, out of every required dose that's already come due (taken, skipped, or missed — a dose still pending later today isn't counted yet either way). As-needed (PRN) medications aren't included, since they have no schedule to be adherent to. A dose taken after your grace period is still counted as \"taken\" for adherence — it's just flagged as late in the dose history.",
+      'Open More → Settings. Mark dose late after defaults to 15 minutes. For an 8 AM dose, taking it at 8:20 AM counts as taken (T) and late (L). Mark dose missed after applies to required doses still pending and defaults to 60 minutes. Changing these settings can update past calendar counts.',
   },
   {
-    question: 'How do family profiles work?',
+    question: 'How do I correct a dose I logged?',
     answer:
-      "From Settings, add a family member under Manage Family to create a profile for them — a name, relationship, and optional details. Switching to a family member's profile (the chip row at the top of most screens) shows their own medications, schedule, and history separately from yours. Each family member's data (medications, dose logs, allergies, and so on) is kept completely separate from yours and everyone else's.",
+      'Open Calendar → View history. Choose a date range and filter by medication to find the entry. Tap Edit, correct the details and tap Save. For a taken dose, you can change Time taken without logging a second dose.',
+  },
+  {
+    question: 'How do I log several medications together?',
+    answer:
+      'Open Medications → Manage groups → + Add Group. Name the group, set its scheduled time, select the medications and tap Create. On the Dashboard, use Take All only if you took every dose shown. Otherwise, expand the group to log individual doses.',
+  },
+  {
+    question: 'How do I log a refill or correct my supply?',
+    answer:
+      'Turn on Track inventory / supply when adding or editing a medication. Logging a taken dose reduces your count. For a refill of the same strength, open the medication and tap Log Refill. Enter only the amount added. If you recount your supply, use Adjust Quantity and enter the total you have now.',
+  },
+  {
+    question: 'How do I record a new prescribed dose or strength?',
+    answer:
+      'Open the medication and tap Update Prescribed Dose. Enter the dose and set Starts on. If prompted, choose Same pills to keep the current record or New bottle or strength for a linked record with its own supply and refills. Some forms go straight to a new record. Review the start date and quantity, then create it and check when the old medication should end.',
+  },
+  {
+    question: 'How do I record stopping or restarting a medication?',
+    answer:
+      'Open the medication, tap Discontinue and select the last day you took it. If later doses appear, review each one before saving. To restart, open Medications → Inactive, select the medication and tap Resume. Choose the first day you took it again. To correct a date, look for Edit date under Dose & Status History.',
+  },
+  {
+    question: 'What does adherence mean?',
+    answer:
+      'Adherence is the percentage of required doses you took. For example, if you took eight doses, skipped one and missed one, your adherence is 80%. Late doses count as taken. Pending and optional doses stay out of the calculation.',
+  },
+  {
+    question: 'Can I track pain or mood without taking a dose?',
+    answer:
+      'Yes. Open More → Pain Tracking or Mood & Wellbeing. Under Log how you feel, choose what to record, select a level and tap Save entry. In Trend, choose Independent to see entries made separately from doses.',
+  },
+  {
+    question: 'Where do I record side effects or notes?',
+    answer:
+      'Open Medications and select the medication. Tap Side Effects to record what happened, when it happened and how severe it was. Use Notes for other observations or questions for your next appointment.',
+  },
+  {
+    question: 'How do I manage medications for a family member?',
+    answer:
+      'Go to More → Settings → Manage Family → Add Family Member. Use the profile menu at the top of the screen to switch between people. Each person has a separate medication list, schedule and history. Check the selected profile before logging a dose or sharing a report.',
+  },
+  {
+    question: 'How do I share a report with my doctor?',
+    answer:
+      'Open Export and choose a Reporting Period. Under Doctor Visit Report, select the medications and decide whether to include pain and mood tracking. Tap Generate & Share PDF. Check the recipient before sending the report because it contains personal health information.',
   },
 ];
 
@@ -47,7 +86,7 @@ export default function HelpScreen() {
     <Screen contentClassName="pt-4">
       <ScreenTitle>Help & FAQ</ScreenTitle>
       <Text muted className="text-sm">
-        Answers to common questions about how RxTracker works. Tap a question to expand it.
+        Tap a question to see the steps.
       </Text>
 
       <Card flat className="gap-2">
@@ -68,8 +107,8 @@ export default function HelpScreen() {
       </Card>
 
       <Text muted className="text-xs">
-        Still have a question that isn&apos;t answered here? RxTracker is a tracking aid only and does not provide
-        medical advice — for anything about your treatment itself, please check with your doctor or pharmacist.
+        RxTracker helps you keep records. Ask your doctor or pharmacist about treatment changes or what to do
+        if you miss a dose.
       </Text>
     </Screen>
   );

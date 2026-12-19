@@ -1,7 +1,6 @@
 // Ported subset of rx-tracker-web's lib/app-settings.ts — the generic
 // get/set (used to gate one-time seeding, see seedMoodTagsIfNeeded in
-// lib/pain-mood.ts), the missed-dose grace period used to classify
-// History rows as late, the default snooze duration used by the
+// lib/pain-mood.ts), separate missed and late dose thresholds, the default snooze duration used by the
 // Dashboard's Snooze picker, the timezone toggle/display, and the mood
 // chart color scheme toggle.
 import { supabase } from "@/lib/supabase/client";
@@ -10,6 +9,19 @@ import { SNOOZE_OPTIONS } from "@/lib/schedule";
 export const MISSED_GRACE_MIN_MINUTES = 5;
 export const MISSED_GRACE_MAX_MINUTES = 240;
 const DEFAULT_MISSED_GRACE_MINUTES = 60;
+
+export const LATE_OPTIONS = [5, 15, 30, 60] as const;
+export const DEFAULT_LATE_MINUTES = 15;
+
+export async function getLateMinutes(): Promise<number> {
+  const minutes = Number(await getSetting("late_grace_minutes"));
+  return LATE_OPTIONS.find((value) => value === minutes) ?? DEFAULT_LATE_MINUTES;
+}
+
+export async function setLateMinutes(minutes: number): Promise<void> {
+  if (!LATE_OPTIONS.some((value) => value === minutes)) throw new Error("Invalid late threshold");
+  await setSetting("late_grace_minutes", String(minutes));
+}
 
 const DEFAULT_SNOOZE_MINUTES = 15;
 

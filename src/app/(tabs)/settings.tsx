@@ -14,6 +14,9 @@ import { PanelTitle, ScreenTitle } from '@/components/ui/screen-title';
 import { Text } from '@/components/ui/text';
 import {
   browserTimezone,
+  getLateMinutes,
+  LATE_OPTIONS,
+  setLateMinutes,
   getMissedGraceMinutes,
   getMoodChartScheme,
   getSnoozeMinutes,
@@ -52,6 +55,9 @@ export default function SettingsScreen() {
 
   const deviceTimezone = browserTimezone();
   const [graceMinutesInput, setGraceMinutesInput] = useState('');
+  const [lateMinutes, setLateMinutesState] = useState<number | null>(null);
+  const [savingLate, setSavingLate] = useState(false);
+  const [lateError, setLateError] = useState<string | null>(null);
   const [graceError, setGraceError] = useState<string | null>(null);
   const [snoozeMinutes, setSnoozeMinutesState] = useState<number | null>(null);
   const [useDeviceTimezone, setUseDeviceTimezoneState] = useState(true);
@@ -83,14 +89,16 @@ export default function SettingsScreen() {
     })();
     (async () => {
       try {
-        const [grace, snooze, useDevice, moodScheme] = await Promise.all([
+        const [grace, late, snooze, useDevice, moodScheme] = await Promise.all([
           getMissedGraceMinutes(),
+          getLateMinutes(),
           getSnoozeMinutes(),
           getUseDeviceTimezone(),
           getMoodChartScheme(),
         ]);
         if (cancelled) return;
         setGraceMinutesInput(String(grace));
+        setLateMinutesState(late);
         setSnoozeMinutesState(snooze);
         setUseDeviceTimezoneState(useDevice);
         setMoodChartSchemeState(moodScheme);
@@ -102,6 +110,20 @@ export default function SettingsScreen() {
       cancelled = true;
     };
   }, []);
+
+  async function handleLateSelect(minutes: number) {
+    if (savingLate || minutes === lateMinutes) return;
+    setSavingLate(true);
+    setLateError(null);
+    try {
+      await setLateMinutes(minutes);
+      setLateMinutesState(minutes);
+    } catch {
+      setLateError('Could not save the late threshold. Please try again.');
+    } finally {
+      setSavingLate(false);
+    }
+  }
 
   async function handleGraceMinutesChange(text: string) {
     setGraceMinutesInput(text.replace(/[^0-9]/g, ''));
@@ -278,10 +300,25 @@ export default function SettingsScreen() {
         <PanelTitle>General Settings</PanelTitle>
 
         <View className="gap-1">
+          <Text className="text-sm font-medium">Mark dose late after</Text>
+          <Text muted className="text-xs">
+            A dose taken more than this many minutes after its scheduled time shows as late.
+            This also updates past entries. Late doses still count as taken.
+          </Text>
+          <PillTabs
+            variant="range"
+            className="mt-1"
+            tabs={LATE_OPTIONS.map((m) => ({ value: String(m), label: `${m} min` }))}
+            value={lateMinutes == null ? '' : String(lateMinutes)}
+            onChange={(v) => handleLateSelect(Number(v))}
+          />
+          {lateError ? <Text className="text-xs text-status-danger">{lateError}</Text> : null}
+        </View>
+
+        <View className="gap-1">
           <Text className="text-sm font-medium">Mark dose missed after</Text>
           <Text muted className="text-xs">
-            How many minutes past the scheduled time before a pending dose is marked missed, and after which a taken
-            dose is flagged late.
+            A required dose still pending after this many minutes is marked missed.
           </Text>
           <View className="mt-1 flex-row items-center gap-2">
             <Input

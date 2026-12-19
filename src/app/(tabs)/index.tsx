@@ -27,7 +27,7 @@ import { TimeField } from '@/components/ui/time-field';
 import { useLowSupplyAlerts } from '@/hooks/use-low-supply-alerts';
 import { computeAdherenceStats, type AdherenceStats } from '@/lib/adherence';
 import { useActiveProfile } from '@/lib/active-profile';
-import { getMissedGraceMinutes, getSnoozeMinutes } from '@/lib/app-settings';
+import { DEFAULT_LATE_MINUTES, getLateMinutes, getMissedGraceMinutes, getSnoozeMinutes } from '@/lib/app-settings';
 import {
   postponeDose,
   postponeDoses,
@@ -60,6 +60,7 @@ export default function DashboardScreen() {
   const [medications, setMedications] = useState<Medication[]>([]);
   const [asNeededMeds, setAsNeededMeds] = useState<Medication[]>([]);
   const [slots, setSlots] = useState<DaySlot[]>([]);
+  const [lateMinutes, setLateMinutes] = useState(DEFAULT_LATE_MINUTES);
   const [graceMinutes, setGraceMinutes] = useState(60);
   const [events, setEvents] = useState<NextDoseEvent[]>([]);
   // The date these events were built for — kept alongside them rather than
@@ -155,7 +156,7 @@ export default function DashboardScreen() {
     setError(null);
     try {
       const date = localDateString();
-      const [activeMedications, groups, groupMembers, doseLogs, postpones, graceMinutes, snoozeMinutes] =
+      const [activeMedications, groups, groupMembers, doseLogs, postpones, graceMinutes, lateThreshold, snoozeMinutes] =
         await Promise.all([
           getActiveMedications(activeProfileId),
           getGroups(activeProfileId),
@@ -163,6 +164,7 @@ export default function DashboardScreen() {
           getTodayLogs(date),
           getTodayPostpones(date),
           getMissedGraceMinutes(),
+          getLateMinutes(),
           getSnoozeMinutes(),
         ]);
       if (requestIdRef.current !== requestId) return;
@@ -189,6 +191,7 @@ export default function DashboardScreen() {
       );
       setDefaultSnoozeMinutes(snoozeMinutes);
       setGraceMinutes(graceMinutes);
+      setLateMinutes(lateThreshold);
       const slots = generateDaySlots(date, activeMedications, groups, groupMembers, doseLogs, postpones);
       setSlots(slots);
       setScheduleDate(date);
@@ -557,14 +560,14 @@ export default function DashboardScreen() {
           : s.status,
       late: isLate(
         { status: s.status, taken_at: s.takenAt, scheduled_for_date: scheduleDate, scheduled_time: s.scheduledTime },
-        graceMinutes,
+        lateMinutes,
       ),
     });
     return computeAdherenceStats(
       adherenceSlots.required.map((s) => track(s, true)),
       adherenceSlots.nonRequired.map((s) => track(s, false)),
     );
-  }, [adherenceSlots, nowTick, graceMinutes, scheduleDate]);
+  }, [adherenceSlots, nowTick, graceMinutes, lateMinutes, scheduleDate]);
 
   if (loading) {
     return (
@@ -644,7 +647,7 @@ export default function DashboardScreen() {
                       key={`${event.slot.medicationId}|${event.slot.scheduledTime}`}
                       slot={event.slot}
                       date={scheduleDate}
-                      graceMinutes={graceMinutes}
+                      lateMinutes={lateMinutes}
                       actingKey={actingKey}
                       onTake={handleTake}
                       onSkip={(slot) => handleAction(slot, 'skipped')}
@@ -655,7 +658,7 @@ export default function DashboardScreen() {
                       key={`${event.groupId}|${event.time}`}
                       event={event}
                       date={scheduleDate}
-                      graceMinutes={graceMinutes}
+                      lateMinutes={lateMinutes}
                       actingKey={actingKey}
                       takeAllCount={takeAllSlots(event).length}
                       onTakeAll={handleGroupTakeAll}
@@ -706,6 +709,7 @@ export default function DashboardScreen() {
           />
 
           <TodayHistoryPanel
+            lateMinutes={lateMinutes}
             date={scheduleDate}
             profileId={activeProfileId}
             medications={medications}

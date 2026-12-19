@@ -17,7 +17,7 @@ import { SlotStatusBadge } from './slot-status-badge';
 export function DoseRow({
   slot,
   date,
-  graceMinutes,
+  lateMinutes,
   actingKey,
   onTake,
   onSkip,
@@ -25,13 +25,13 @@ export function DoseRow({
 }: {
   slot: DaySlot;
   date: string;
-  graceMinutes: number;
+  lateMinutes: number;
   actingKey: string | null;
   onTake: (slot: DaySlot) => void;
   onSkip: (slot: DaySlot) => void;
   onSnooze: (slot: DaySlot) => void;
 }) {
-  const variant = badgeVariantFor(slot, date, graceMinutes);
+  const variant = badgeVariantFor(slot, date, lateMinutes);
   const busy = actingKey === `${slot.medicationId}|${slot.scheduledTime}`;
 
   return (
@@ -64,11 +64,11 @@ export function DoseRow({
 
       {variant === 'missed' ? (
         <View className="flex-row items-center gap-2">
-          <SlotStatusBadge slot={slot} date={date} graceMinutes={graceMinutes} />
+          <SlotStatusBadge slot={slot} date={date} lateMinutes={lateMinutes} />
           <Button label="Take" size="compact" loading={busy} onPress={() => onTake(slot)} />
         </View>
       ) : variant ? (
-        <SlotStatusBadge slot={slot} date={date} graceMinutes={graceMinutes} />
+        <SlotStatusBadge slot={slot} date={date} lateMinutes={lateMinutes} />
       ) : (
         <View className="flex-row gap-2">
           <Button label="Take" size="compact" loading={busy} onPress={() => onTake(slot)} />
