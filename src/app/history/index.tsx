@@ -3,6 +3,7 @@ import { useFocusEffect } from 'expo-router';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, View } from 'react-native';
 
 import { EditDoseLogSheet } from '@/components/edit-dose-log-sheet';
+import { LogGroupMissedSheet } from '@/components/log-group-missed-sheet';
 import { Badge, type BadgeVariant } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -13,9 +14,18 @@ import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { cn } from '@/lib/cn';
 import { useActiveProfile } from '@/lib/active-profile';
-import { DEFAULT_LATE_MINUTES, getLateMinutes } from '@/lib/app-settings';
+import { DEFAULT_LATE_MINUTES, getLateMinutes, getMissedGraceMinutes } from '@/lib/app-settings';
+import { buildDayDetails } from '@/lib/calendar';
 import { getCalendarLogs, type CalendarLogRow } from '@/lib/dose-logs';
-import { getActiveMedications, getGroupMembers, getGroups, getInactiveMedications } from '@/lib/medications';
+import { buildHistoryRows, type HistoryRow, type UnloggedMissedRow } from '@/lib/history';
+import {
+  getActiveMedications,
+  getDoseChanges,
+  getGroupMembers,
+  getGroups,
+  getInactiveMedications,
+  getStatusEvents,
+} from '@/lib/medications';
 import type { Medication, MedicationGroup } from '@/lib/types/medications';
 import { formatLate, localDateString, minutesLate, to12h } from '@/lib/utils';
 
@@ -60,12 +70,13 @@ export default function HistoryScreen() {
   const [medications, setMedications] = useState<Medication[]>([]);
   const [selectedMedicationId, setSelectedMedicationId] = useState<string>(ALL_MEDICATIONS);
   const [rangeKey, setRangeKey] = useState<RangeKey>(DEFAULT_RANGE);
-  const [logs, setLogs] = useState<CalendarLogRow[]>([]);
+  const [rows, setRows] = useState<HistoryRow[]>([]);
   const [lateMinutes, setLateMinutes] = useState(DEFAULT_LATE_MINUTES);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [editingLog, setEditingLog] = useState<CalendarLogRow | null>(null);
+  const [loggingMissed, setLoggingMissed] = useState<UnloggedMissedRow | null>(null);
   const [groups, setGroups] = useState<MedicationGroup[]>([]);
   const [groupMembers, setGroupMembers] = useState<
     { group_id: string; medication_id: string; quantity_per_dose: number | null }[]
@@ -104,21 +115,38 @@ export default function HistoryScreen() {
       setGroups(groupList);
       setGroupMembers(groupMemberList);
 
-      const medicationIds =
-        selectedMedicationId === ALL_MEDICATIONS ? allMeds.map((m) => m.id) : [selectedMedicationId];
+      // Every medication is fetched even when one is selected: working out
+      // missed doses needs the whole day, and the filter is applied after.
+      const allIds = allMeds.map((m) => m.id);
       const { startDate, endDate } = rangeForKey(rangeKey);
-      const [logData, threshold] = await Promise.all([
-        getCalendarLogs(startDate, endDate, medicationIds),
+      const [logData, threshold, graceMinutes, statusEvents, doseChanges] = await Promise.all([
+        getCalendarLogs(startDate, endDate, allIds),
         getLateMinutes(),
+        getMissedGraceMinutes(),
+        getStatusEvents(allIds),
+        getDoseChanges(allIds),
       ]);
       if (requestIdRef.current !== requestId) return;
-      // getCalendarLogs sorts oldest-first; History wants most-recent-first.
-      setLogs(logData.slice().reverse());
+      const dayDetails = buildDayDetails(
+        startDate,
+        endDate,
+        endDate,
+        logData,
+        graceMinutes,
+        threshold,
+        allMeds,
+        groupList,
+        groupMemberList,
+        statusEvents,
+        doseChanges,
+      );
+      const shownIds = new Set(selectedMedicationId === ALL_MEDICATIONS ? allIds : [selectedMedicationId]);
+      setRows(buildHistoryRows(logData, dayDetails, shownIds));
       setLateMinutes(threshold);
     } catch (e) {
       if (requestIdRef.current !== requestId) return;
       setError(e instanceof Error ? e.message : 'Failed to load history');
-      setLogs([]);
+      setRows([]);
     } finally {
       if (requestIdRef.current !== requestId) return;
       setLoading(false);
@@ -166,33 +194,40 @@ export default function HistoryScreen() {
         <ActivityIndicator className="mt-8" />
       ) : (
         <FlatList
-          data={logs}
-          keyExtractor={(row) => row.id}
+          data={rows}
+          keyExtractor={(row) => (row.kind === 'log' ? row.log.id : row.id)}
           ListEmptyComponent={
             <Text muted className="text-sm">
               No dose history for this filter.
             </Text>
           }
           contentContainerClassName="gap-2 pb-10"
-          renderItem={({ item: row }) => {
-            const badge = statusBadge(row, lateMinutes);
+          renderItem={({ item }) => {
+            const log = item.kind === 'log' ? item.log : null;
+            const row = item.kind === 'log' ? item.log : item;
+            const med = item.kind === 'log' ? item.log.medications : item;
+            const badge = log ? statusBadge(log, lateMinutes) : ({ variant: 'missed', label: 'Missed' } as const);
             return (
-              <Pressable accessibilityRole="button" onPress={() => setEditingLog(row)}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => (item.kind === 'log' ? setEditingLog(item.log) : setLoggingMissed(item))}>
                 <Card flat className="flex-row items-center justify-between gap-2 p-3">
                   <View className="flex-1 gap-0.5">
-                    <MedName className="text-sm font-semibold" name={row.medications.name} dose={row.medications.dose} />
+                    <MedName className="text-sm font-semibold" name={med.name} dose={med.dose} />
                     <Text muted className="text-xs">
                       {row.scheduled_for_date} · {to12h(row.scheduled_time.slice(0, 5))}
                     </Text>
-                    {row.note ? (
+                    {log?.note ? (
                       <Text muted className="text-sm italic">
-                        {row.note}
+                        {log.note}
                       </Text>
                     ) : null}
                   </View>
                   <View className="items-end gap-1">
                     <Badge variant={badge.variant}>{badge.label}</Badge>
-                    <Text className="text-xs font-medium text-brand-deep-blue dark:text-brand-cyan">Edit</Text>
+                    <Text className="text-xs font-medium text-brand-deep-blue dark:text-brand-cyan">
+                      {log ? 'Edit' : 'Log'}
+                    </Text>
                   </View>
                 </Card>
               </Pressable>
@@ -227,6 +262,24 @@ export default function HistoryScreen() {
           </ScrollView>
           <Button label="Close" variant="ghost" className="mt-3" onPress={() => setPickerOpen(false)} />
         </Sheet>
+      ) : null}
+
+      {loggingMissed ? (
+        <LogGroupMissedSheet
+          groupName={loggingMissed.name}
+          single
+          date={loggingMissed.scheduled_for_date}
+          displayTime={to12h(loggingMissed.scheduled_time)}
+          entries={[{ medicationId: loggingMissed.medication_id, time: loggingMissed.scheduled_time }]}
+          medications={medications}
+          groups={groups}
+          groupMembers={groupMembers}
+          onClose={() => setLoggingMissed(null)}
+          onSaved={() => {
+            setLoggingMissed(null);
+            load();
+          }}
+        />
       ) : null}
 
       {editingLog ? (
