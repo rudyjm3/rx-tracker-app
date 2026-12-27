@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AlertsSheet } from '@/components/alerts-sheet';
 import { ProfileAvatar } from '@/components/profile-avatar';
 import { ProfileMenuSheet } from '@/components/profile-menu-sheet';
+import { useReactionForm } from '@/components/reaction-form';
 import { ResumeSetupBanner } from '@/components/ResumeSetupBanner';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
@@ -15,6 +16,7 @@ import { useLowSupplyAlerts } from '@/hooks/use-low-supply-alerts';
 import { useTheme } from '@/hooks/use-theme';
 import { useActiveProfile } from '@/lib/active-profile';
 import { getActiveMedications } from '@/lib/medications';
+import { getPendingReactions, onReactionsChanged, removePendingReaction, type PendingReaction } from '@/lib/pending-reactions';
 import { useAuth } from '@/lib/supabase/AuthProvider';
 import type { Medication } from '@/lib/types/medications';
 import { getUserProfile } from '@/lib/user-profile';
@@ -42,12 +44,39 @@ export function AppHeader() {
   const pathname = usePathname();
   const theme = useTheme();
   const { session, signOut } = useAuth();
-  const { activeProfileId, activeProfile, setActiveProfileId } = useActiveProfile();
+  const { activeProfileId, activeProfile, familyProfiles, setActiveProfileId } = useActiveProfile();
   const [medications, setMedications] = useState<Medication[]>([]);
   const [ownerProfile, setOwnerProfile] = useState<Awaited<ReturnType<typeof getUserProfile>>>(null);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const { alerts, dismiss } = useLowSupplyAlerts(medications);
+
+  const [reactions, setReactions] = useState<PendingReaction[]>([]);
+  const { openReactionForm } = useReactionForm();
+  const count = alerts.length + reactions.length;
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      getPendingReactions()
+        .then((items) => {
+          if (!cancelled) setReactions(items);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const unsubscribe = onReactionsChanged(load);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [session?.user.id, pathname]);
+
+  function listOwner(profileId: string | null) {
+    if (!profileId) return 'your';
+    const member = familyProfiles.find((p) => p.id === profileId);
+    return member ? `${member.display_name}'s` : "your family member's";
+  }
 
   // Re-read when the profile or the screen changes so the bell stays current.
   useEffect(() => {
@@ -100,14 +129,14 @@ export function AppHeader() {
         <View className="flex-row items-center gap-3">
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={alerts.length > 0 ? `Notifications (${alerts.length})` : 'Notifications'}
+            accessibilityLabel={count > 0 ? `Notifications (${count})` : 'Notifications'}
             className="h-10 w-10 items-center justify-center rounded-full border border-brand-border bg-white dark:border-night-border dark:bg-night-card"
             onPress={() => setAlertsOpen(true)}
           >
             <Ionicons name="notifications-outline" size={20} color={theme.text} />
-            {alerts.length > 0 && (
+            {count > 0 && (
               <View className="absolute -right-1 -top-1 h-4 min-w-4 items-center justify-center rounded-full bg-status-danger px-1">
-                <Text className="text-[10px] font-bold leading-3 text-white dark:text-white">{alerts.length}</Text>
+                <Text className="text-[10px] font-bold leading-3 text-white dark:text-white">{count}</Text>
               </View>
             )}
           </Pressable>
@@ -152,7 +181,20 @@ export function AppHeader() {
       )}
 
       {alertsOpen && (
-        <AlertsSheet alerts={alerts} onDismiss={dismiss} onClose={() => setAlertsOpen(false)} />
+        <AlertsSheet
+          alerts={alerts}
+          onDismiss={dismiss}
+          onClose={() => setAlertsOpen(false)}
+          reactions={reactions}
+          listOwner={listOwner}
+          onAddReaction={(item) => {
+            setAlertsOpen(false);
+            openReactionForm(item);
+          }}
+          onDismissReaction={(medicationId) => {
+            removePendingReaction(medicationId).catch(() => undefined);
+          }}
+        />
       )}
       {menuOpen && <ProfileMenuSheet ownerName={ownerName} ownerPictureUrl={ownerProfile?.profile_picture ?? null} onSignOut={signOut} onClose={() => setMenuOpen(false)} />}
     </View>

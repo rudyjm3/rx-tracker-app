@@ -38,7 +38,7 @@ export interface FamilyProfile {
   created_at: string;
 }
 
-export type AllergyType = "allergy" | "intolerance";
+export type AllergyType = "allergy" | "intolerance" | "side_effect" | "adverse_reaction";
 export type AllergySeverity = "low" | "moderate" | "high" | "very_high";
 export type AllergyCategory = "drug" | "food" | "environment_animal" | "other";
 

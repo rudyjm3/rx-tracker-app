@@ -11,7 +11,7 @@ export default function ProfileStackLayout() {
     <Stack>
       <Stack.Screen name="index" options={{ title: 'My Profile', headerBackTitle: 'Settings' }} />
       <Stack.Screen name="edit" options={{ title: 'Edit Profile', headerBackTitle: 'Profile' }} />
-      <Stack.Screen name="allergies" options={{ title: 'Allergies & Intolerances', headerBackTitle: 'Profile' }} />
+      <Stack.Screen name="allergies" options={{ title: 'Allergies and Adverse Reactions', headerBackTitle: 'Profile' }} />
     </Stack>
   );
 }

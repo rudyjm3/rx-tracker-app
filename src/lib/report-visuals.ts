@@ -2,6 +2,8 @@
 // HTML (lib/report-html.ts) and the on-screen preview
 // (components/export/report-summary.tsx). Values come from rx-tracker-web's
 // components/export/DoctorVisitReportPdf.tsx so the two platforms match.
+import { ALLERGY_TYPE_LABELS } from "@/lib/allergies";
+import type { AllergyType } from "@/lib/types/profile";
 import type { MoodChartScheme } from "@/lib/app-settings";
 import { levelColor, type WellbeingMetric } from "@/lib/pain-mood";
 import type { FeedbackType, Medication, MedicationDoseChange, MedicationType } from "@/lib/types/medications";
@@ -44,7 +46,7 @@ export function adherenceColor(percent: number): string {
 }
 
 export function allergyTypeLabel(type: string): string {
-  return type === "allergy" ? "Allergy" : "Intolerance";
+  return ALLERGY_TYPE_LABELS[type as AllergyType] ?? type;
 }
 
 /** Same wording as web's report formatSchedule(). */

@@ -362,7 +362,7 @@ export default function SettingsScreen() {
       <Card flat className="gap-1 p-2">
         <LinkRow
           title="My Profile"
-          description="View your profile, allergies, and connected accounts."
+          description="View your profile, allergies and adverse reactions, and connected accounts."
           href="/profile"
         />
         <LinkRow

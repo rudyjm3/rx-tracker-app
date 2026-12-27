@@ -25,6 +25,8 @@ import {
   ringArcPath,
   trendChartGeometry,
 } from "@/lib/report-visuals";
+import { ALLERGY_CATEGORY_LABELS, allergySeverityLevel, allergySeverityText, SEVERITY_SEGMENT_COLORS } from "@/lib/allergies";
+import type { ProfileAllergyWithName } from "@/lib/types/profile";
 import type { Medication } from "@/lib/types/medications";
 import { formatLongDate, formatPrescribedDose, formatShortDate, localDateFromTimestamp, to12h } from "@/lib/utils";
 
@@ -63,6 +65,19 @@ interface Column<T> {
   header: string;
   flex: number;
   render: (row: T) => string;
+}
+
+function severityHtml(a: ProfileAllergyWithName): string {
+  const label = allergySeverityText(a);
+  if (!label) return "—";
+  const level = allergySeverityLevel(a);
+  const segments = SEVERITY_SEGMENT_COLORS.map(
+    (color, i) =>
+      `<span style="display:inline-block;width:13pt;height:4pt;margin-right:2pt;border-radius:2pt;background:${i < level ? color : C.border}"></span>`,
+  ).join("");
+  const color = a.life_threatening ? `color:${C.danger};` : "";
+  // print-color-adjust keeps the bar colors in the generated PDF.
+  return `<div style="${color}font-weight:700">${esc(label)}</div><div style="white-space:nowrap;line-height:1;-webkit-print-color-adjust:exact;print-color-adjust:exact">${segments}</div>`;
 }
 
 function table<T>(columns: Column<T>[], rows: T[], emptyLabel: string): string {
@@ -246,14 +261,17 @@ export function renderReportHtml(data: ReportData): string {
     `</div></div>`;
 
   const allergies = section(
-    "Known Allergies & Intolerances",
+    "Known Allergies and Adverse Reactions",
     table(
       [
-        { header: "Substance", flex: 2, render: (a) => txt(a.name) },
-        { header: "Type", flex: 1, render: (a) => allergyTypeLabel(a.allergy_type) },
+        { header: "Substance", flex: 1.6, render: (a) => txt(a.is_active ? a.name : `${a.name} (no longer current)`) },
+        { header: "Type", flex: 1.2, render: (a) => allergyTypeLabel(a.allergy_type) },
+        { header: "Category", flex: 1, render: (a) => (a.category ? esc(ALLERGY_CATEGORY_LABELS[a.category]) : "—") },
+        { header: "Severity", flex: 1.3, render: (a) => severityHtml(a) },
+        { header: "Notes", flex: 2.2, render: (a) => (a.notes ? esc(a.notes) : "—") },
       ],
       data.allergies,
-      "No allergies recorded.",
+      "No allergies or adverse reactions recorded.",
     ),
     undefined,
     keepFor(data.allergies),

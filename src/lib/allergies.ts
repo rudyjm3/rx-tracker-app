@@ -12,7 +12,14 @@ import type {
   ProfileAllergyWithName,
 } from "@/lib/types/profile";
 
-export const ALLERGY_TYPES: AllergyType[] = ["allergy", "intolerance"];
+export const ALLERGY_LIST_TITLE = "Allergies and Adverse Reactions";
+
+export const ALLERGY_TYPES: AllergyType[] = [
+  "allergy",
+  "intolerance",
+  "side_effect",
+  "adverse_reaction",
+];
 export const ALLERGY_SEVERITIES: AllergySeverity[] = ["low", "moderate", "high", "very_high"];
 export const ALLERGY_CATEGORIES: AllergyCategory[] = [
   "drug",
@@ -69,7 +76,7 @@ async function resolveCatalogId(
 ): Promise<string> {
   if (catalogId) return catalogId;
   const trimmed = newName?.trim();
-  if (!trimmed) throw new Error("Choose an allergy or enter a new one.");
+  if (!trimmed) throw new Error("Choose a substance or enter a new one.");
 
   const userId = await getCurrentUserId();
   const { data: existing, error: findError } = await supabase
@@ -105,7 +112,7 @@ export interface AllergyInput {
 // "already on the list" case; every other error passes through unchanged.
 function rethrowFriendly(error: { code?: string; message: string }): never {
   if (error.code === "23505") {
-    throw new Error("That allergy is already on the list.");
+    throw new Error("That item is already on the list.");
   }
   throw error;
 }
@@ -154,6 +161,9 @@ export async function deleteAllergy(id: string): Promise<void> {
   if (error) throw error;
 }
 
+// Green, yellow, orange, red: shared by the on-screen bar and the report.
+export const SEVERITY_SEGMENT_COLORS = ["#3DB35F", "#F2B705", "#F0701A", "#E5484D"];
+
 // Severity as a 0-4 level for the 4-segment bar: Low 1 … Very High 4.
 // Life-threatening always fills the whole bar; 0 means no severity recorded.
 export function allergySeverityLevel(a: {
@@ -186,4 +196,17 @@ export function allergySeverityText(a: {
 export const ALLERGY_TYPE_LABELS: Record<AllergyType, string> = {
   allergy: "Allergy",
   intolerance: "Intolerance",
+  side_effect: "Side Effect",
+  adverse_reaction: "Adverse Reaction",
+};
+
+export const ALLERGY_TYPE_DESCRIPTIONS: Record<AllergyType, string> = {
+  allergy:
+    "The immune system reacts, with symptoms such as hives, swelling, trouble breathing or anaphylaxis. Even a small amount can trigger it. If a reaction has ever been sudden, severe or life-threatening, choose Allergy so it's flagged.",
+  intolerance:
+    "The body has trouble processing a substance, without the immune system being involved. Symptoms are usually milder, such as bloating, gas or headache, and often depend on how much was taken.",
+  side_effect:
+    "A known, unwanted effect that can happen at a normal dose, such as nausea, drowsiness or dry mouth. Choose it when the effect was bothersome enough that your doctor should know.",
+  adverse_reaction:
+    "A harmful or unexpected response to a medication that is more serious than a typical side effect, for example one that needed medical attention or made you stop taking it.",
 };
