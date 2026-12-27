@@ -4,7 +4,7 @@ import { Input } from './field';
 import { PillTabs } from './pill-tabs';
 import { Text } from './text';
 
-// Number input with a two-way unit toggle (height in/cm, weight lb/kg),
+// Number input with a two-way unit toggle (weight lb/kg),
 // DESIGN.md 8.12 / 9 forms.
 export function UnitField<U extends string>({
   label,

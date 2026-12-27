@@ -20,6 +20,7 @@ import type { Medication } from '@/lib/types/medications';
 import type { UserProfile } from '@/lib/types/profile';
 import { getUserProfile } from '@/lib/user-profile';
 import { formatMemberSince, isoToUsDate } from '@/lib/utils';
+import { formatHeight } from '@/lib/height';
 
 export default function MyProfileScreen() {
   const { session } = useAuth();
@@ -138,7 +139,7 @@ export default function MyProfileScreen() {
           {user?.created_at ? <InfoRow label="Member since" value={formatMemberSince(user.created_at)} /> : null}
           {profile?.birth_date ? <InfoRow label="Birth date" value={isoToUsDate(profile.birth_date)} /> : null}
           {profile?.height_value != null ? (
-            <InfoRow label="Height" value={`${profile.height_value} ${profile.height_unit ?? ''}`.trim()} />
+            <InfoRow label="Height" value={formatHeight(profile.height_value, profile.height_unit)} />
           ) : null}
           {profile?.weight_value != null ? (
             <InfoRow label="Weight" value={`${profile.weight_value} ${profile.weight_unit ?? ''}`.trim()} />

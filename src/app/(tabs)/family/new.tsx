@@ -19,11 +19,12 @@ import { maskBirthDateInput, usDateToIso } from '@/lib/utils';
 import {
   AVATAR_COLOR_PALETTE,
   FAMILY_RELATIONSHIPS,
-  convertHeight,
   convertWeight,
   createFamilyProfile,
   type FamilyProfileInput,
 } from '@/lib/family';
+import { HeightField } from '@/components/ui/height-field';
+import { heightDraft, parseHeight } from '@/lib/height';
 
 export default function NewFamilyMemberScreen() {
   const { refreshFamilyProfiles, setActiveProfileId } = useActiveProfile();
@@ -33,8 +34,7 @@ export default function NewFamilyMemberScreen() {
   const [displayName, setDisplayName] = useState('');
   const [relationship, setRelationship] = useState<string>('');
   const [birthDate, setBirthDate] = useState('');
-  const [heightValue, setHeightValue] = useState('');
-  const [heightUnit, setHeightUnit] = useState<'in' | 'cm'>('in');
+  const [height, setHeight] = useState(() => heightDraft({ value: null, unit: null }));
   const [weightValue, setWeightValue] = useState('');
   const [weightUnit, setWeightUnit] = useState<'lb' | 'kg'>('lb');
   const [avatarColor, setAvatarColor] = useState(AVATAR_COLOR_PALETTE[0]);
@@ -44,17 +44,7 @@ export default function NewFamilyMemberScreen() {
 
   const today = new Date().toISOString().slice(0, 10);
 
-  // Switching units must convert (not reinterpret) any value already
-  // typed — tapping "cm" on a field showing 65 (in) should show ~165
-  // (cm), not silently turn into 65cm.
-  function handleHeightUnitChange(unit: 'in' | 'cm') {
-    setHeightValue((prev) => {
-      const num = prev.trim() ? Number(prev) : null;
-      return num !== null && Number.isFinite(num) ? String(convertHeight(num, heightUnit, unit)) : prev;
-    });
-    setHeightUnit(unit);
-  }
-
+  // Switching units converts (not reinterprets) any value already typed.
   function handleWeightUnitChange(unit: 'lb' | 'kg') {
     setWeightValue((prev) => {
       const num = prev.trim() ? Number(prev) : null;
@@ -80,14 +70,13 @@ export default function NewFamilyMemberScreen() {
       return;
     }
 
-    const heightNum = heightValue.trim() ? Number(heightValue) : null;
-    if (heightNum !== null) {
-      const [min, max] = heightUnit === 'cm' ? [50, 274] : [20, 108];
-      if (!Number.isFinite(heightNum) || heightNum < min || heightNum > max) {
-        setFormError(`Height must be between ${min} and ${max} ${heightUnit}.`);
-        return;
-      }
+    const storedHeight = { value: null, unit: null };
+    const parsedHeight = parseHeight(height, storedHeight);
+    if (!parsedHeight.ok) {
+      setFormError(parsedHeight.error);
+      return;
     }
+    const heightNum = parsedHeight.value;
 
     const weightNum = weightValue.trim() ? Number(weightValue) : null;
     if (weightNum !== null) {
@@ -105,7 +94,7 @@ export default function NewFamilyMemberScreen() {
       relationship: relationship || null,
       birth_date: birthIso,
       height_value: heightNum,
-      height_unit: heightUnit,
+      height_unit: heightNum === null ? null : parsedHeight.unit,
       weight_value: weightNum,
       weight_unit: weightUnit,
       avatar_color: avatarColor,
@@ -191,15 +180,7 @@ export default function NewFamilyMemberScreen() {
           autoCorrect={false}
         />
 
-        <UnitField
-          label="Height"
-          value={heightValue}
-          onChangeText={setHeightValue}
-          placeholder={heightUnit === 'cm' ? 'e.g. 165' : 'e.g. 65'}
-          units={['in', 'cm'] as const}
-          unit={heightUnit}
-          onUnitChange={handleHeightUnitChange}
-        />
+        <HeightField draft={height} onChange={setHeight} />
 
         <UnitField
           label="Weight"
