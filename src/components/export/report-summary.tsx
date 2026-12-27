@@ -30,6 +30,8 @@ import {
   ringArcPath,
   trendChartGeometry,
 } from '@/lib/report-visuals';
+import { SeverityBar } from '@/components/ui/severity-bar';
+import { ALLERGY_CATEGORY_LABELS, allergySeverityLevel, allergySeverityText } from '@/lib/allergies';
 import type { Medication } from '@/lib/types/medications';
 import { formatLongDate, formatPrescribedDose, formatShortDate, localDateFromTimestamp, to12h } from '@/lib/utils';
 
@@ -316,13 +318,40 @@ export function ReportSummary({ data }: { data: ReportData }) {
         </View>
       </View>
 
-      <ReportSection title="Known Allergies & Intolerances">
+      <ReportSection title="Known Allergies and Adverse Reactions">
         <RowCards
           rows={data.allergies}
           rowKey={(a) => a.id}
-          heading={(a) => <Text className="text-sm font-semibold">{a.name}</Text>}
-          fields={(a) => [{ label: 'Type', value: allergyTypeLabel(a.allergy_type) }]}
-          emptyLabel="No allergies recorded."
+          heading={(a) => {
+            const label = allergySeverityText(a);
+            return (
+              <View className="flex-row items-start justify-between gap-2">
+                <Text className="flex-1 text-sm font-semibold">
+                  {a.name}
+                  {!a.is_active ? <Text muted className="text-sm font-normal">{' (no longer current)'}</Text> : null}
+                </Text>
+                {label ? (
+                  <View className="items-end gap-1">
+                    <Text
+                      className={
+                        a.life_threatening
+                          ? 'text-sm font-semibold text-status-danger dark:text-status-danger'
+                          : 'text-sm font-semibold'
+                      }>
+                      {label}
+                    </Text>
+                    <SeverityBar level={allergySeverityLevel(a)} />
+                  </View>
+                ) : null}
+              </View>
+            );
+          }}
+          fields={(a) => [
+            { label: 'Type', value: allergyTypeLabel(a.allergy_type) },
+            { label: 'Category', value: a.category ? ALLERGY_CATEGORY_LABELS[a.category] : '—' },
+            ...(a.notes ? [{ label: 'Notes', value: a.notes }] : []),
+          ]}
+          emptyLabel="No allergies or adverse reactions recorded."
         />
       </ReportSection>
 

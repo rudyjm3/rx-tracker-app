@@ -3,6 +3,10 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, Alert, Pressable, ScrollView, View } from 'react-native';
 
 import { MedicationWizard } from '@/components/medication-wizard';
+import { useReactionForm } from '@/components/reaction-form';
+import { ALLERGY_LIST_TITLE } from '@/lib/allergies';
+import { savePendingReaction, type PendingReaction } from '@/lib/pending-reactions';
+import type { AllergyType } from '@/lib/types/profile';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -109,7 +113,20 @@ const SEVERITY_FG: Record<SideEffectSeverity, string> = {
   severe: 'text-status-danger dark:text-status-danger',
 };
 
-const DISCONTINUE_REASONS = ["End of regimen", "Dose change", "Side effects", "Doctor's orders", "Other"] as const;
+const DISCONTINUE_REASONS = ["End of regimen", "Dose change", "Side effects", "Adverse reaction", "Allergic", "Doctor's orders", "Other"] as const;
+// Reasons that offer to record the medication on the allergy/reaction list,
+// and the entry type each one preselects.
+const REACTION_TYPES: Partial<Record<string, AllergyType>> = {
+  "Side effects": "side_effect",
+  "Adverse reaction": "adverse_reaction",
+  Allergic: "allergy",
+};
+const ADD_CHOICES = [
+  { value: "yes", label: "Yes" },
+  { value: "no", label: "No" },
+  { value: "later", label: "Do it later" },
+] as const;
+type AddChoice = (typeof ADD_CHOICES)[number]["value"];
 const RESUME_REASONS = ["Doctor's orders", "Symptoms returned", "Retrying", "Restarting regimen", "Other"] as const;
 
 export default function MedicationDetailScreen() {
@@ -1212,6 +1229,9 @@ function StatusChangeSheet({
   const [choices, setChoices] = useState<AffectedChoices>({});
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [addChoice, setAddChoice] = useState<AddChoice | null>(null);
+  const { openReactionForm } = useReactionForm();
+  const reactionType = direction === 'discontinue' ? REACTION_TYPES[reason] : undefined;
 
   const isPast = effectiveDay < todayLocalDate();
 
@@ -1248,6 +1268,10 @@ function StatusChangeSheet({
       return;
     }
     if (!reviewReady) return;
+    if (reactionType && !addChoice) {
+      setFormError(`Choose whether to add this to your ${ALLERGY_LIST_TITLE} list.`);
+      return;
+    }
     setSaving(true);
     try {
       if (direction === 'discontinue') await deactivateMedication(medication.id, reason, comment, effectiveDay);
@@ -1256,6 +1280,24 @@ function StatusChangeSheet({
       setFormError(e instanceof Error ? e.message : 'Something went wrong');
       setSaving(false);
       return;
+    }
+    // "Yes" is saved as a reminder too, so closing the form doesn't lose it;
+    // saving the entry clears it.
+    let reaction: PendingReaction | null = null;
+    if (reactionType && (addChoice === 'yes' || addChoice === 'later')) {
+      reaction = {
+        medicationId: medication.id,
+        medicationName: medication.name,
+        profileId: medication.profile_id,
+        allergyType: reactionType,
+      };
+      try {
+        await savePendingReaction(reaction);
+      } catch {
+        if (addChoice === 'later') {
+          Alert.alert("Couldn't save the reminder", `Add ${medication.name} from your profile instead.`);
+        }
+      }
     }
     // The status change is committed. If applying the review fails, keep it
     // and say so instead of pretending nothing happened.
@@ -1271,6 +1313,7 @@ function StatusChangeSheet({
     }
     setSaving(false);
     onSaved();
+    if (reaction && addChoice === 'yes') openReactionForm(reaction);
   }
 
   return (
@@ -1301,6 +1344,16 @@ function StatusChangeSheet({
           onChange={setReason}
         />
       </View>
+      {reactionType ? (
+        <View className="gap-2 rounded-card border border-brand-border bg-brand-bg p-3 dark:border-night-border dark:bg-night-bg">
+          <Text className="text-sm font-semibold">Add this to your “{ALLERGY_LIST_TITLE}” list?</Text>
+          <View className="flex-row flex-wrap gap-1.5">
+            {ADD_CHOICES.map((c) => (
+              <TagPill key={c.value} label={c.label} selected={addChoice === c.value} onPress={() => setAddChoice(c.value)} />
+            ))}
+          </View>
+        </View>
+      ) : null}
       <DateField
         label={direction === 'discontinue' ? 'Last day taking it' : 'First day taking it again'}
         value={effectiveDay}

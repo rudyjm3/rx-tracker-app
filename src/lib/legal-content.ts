@@ -118,7 +118,7 @@ export const PRIVACY_SECTIONS: LegalSection[] = [
       {
         ul: [
           "**Account information:** email address, name or display name, and a securely hashed password. If you sign in with Google, we receive your name and email address from Google; we do not receive your Google password",
-          "**Profile information:** birth date, height, weight, allergies and intolerances, and an optional profile photo, for you and for any family members you add. Profile photos are kept in cloud storage and served from a web address; anyone who has that exact address can open the photo",
+          "**Profile information:** birth date, height, weight, allergies, intolerances, side effects and adverse reactions, and an optional profile photo, for you and for any family members you add. Profile photos are kept in cloud storage and served from a web address; anyone who has that exact address can open the photo",
           "**Medication and health data:** medication names, dosages, instructions, schedules, supply and refill records, dose logs, side effects, notes, and the pain and mood levels and tags you record",
           "**Usage data:** timestamps of logged doses, settings preferences, and family profile data you create",
           "**Device data:** if you register a mobile device for push notifications, its device name and notification token (stored per device). Reminders that the mobile app schedules on your device are not sent to us",

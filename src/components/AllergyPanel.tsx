@@ -18,6 +18,9 @@ import { getActiveMedications } from '@/lib/medications';
 import {
   ALLERGY_CATEGORIES,
   ALLERGY_CATEGORY_LABELS,
+  ALLERGY_LIST_TITLE,
+  ALLERGY_TYPE_DESCRIPTIONS,
+  ALLERGY_TYPES,
   ALLERGY_SEVERITIES,
   ALLERGY_SEVERITY_LABELS,
   ALLERGY_TYPE_LABELS,
@@ -30,6 +33,7 @@ import {
   updateAllergy,
   type AllergyInput,
 } from '@/lib/allergies';
+import { onReactionsChanged } from '@/lib/pending-reactions';
 import type {
   AllergyCatalogEntry,
   AllergyCategory,
@@ -39,11 +43,6 @@ import type {
 } from '@/lib/types/profile';
 
 const NEW_ENTRY_VALUE = '__new__';
-
-const TYPE_OPTIONS: { value: AllergyType; label: string }[] = [
-  { value: 'allergy', label: 'Allergy' },
-  { value: 'intolerance', label: 'Intolerance' },
-];
 
 interface AllergyPanelProps {
   profileId: string | null;
@@ -77,7 +76,7 @@ export function AllergyPanel({ profileId, showTitle = true }: AllergyPanelProps)
       setAllergies(allergyData);
     } catch (e) {
       if (requestIdRef.current !== requestId) return;
-      setError(e instanceof Error ? e.message : 'Failed to load allergies');
+      setError(e instanceof Error ? e.message : 'Failed to load the list');
     } finally {
       if (requestIdRef.current === requestId) setLoading(false);
     }
@@ -89,11 +88,14 @@ export function AllergyPanel({ profileId, showTitle = true }: AllergyPanelProps)
     }, [load]),
   );
 
+  // Reload when an entry is saved from the discontinue flow or a reminder.
+  useEffect(() => onReactionsChanged(load), [load]);
+
   // Rows are tappable (open the edit sheet) with a severity label + 4-segment
   // bar on the right; the Add button sits centered under the list.
   return (
     <View className="gap-3">
-      {showTitle ? <PanelTitle>Allergies & Intolerances</PanelTitle> : null}
+      {showTitle ? <PanelTitle>{ALLERGY_LIST_TITLE}</PanelTitle> : null}
 
       {error ? <Text className="text-sm text-status-danger dark:text-status-danger">{error}</Text> : null}
 
@@ -101,7 +103,7 @@ export function AllergyPanel({ profileId, showTitle = true }: AllergyPanelProps)
         <ActivityIndicator className="my-4" />
       ) : allergies.length === 0 ? (
         <Text muted className="text-center text-sm">
-          No allergies recorded.
+          Nothing recorded yet.
         </Text>
       ) : (
         <View className="gap-2">
@@ -164,13 +166,18 @@ export function AllergyPanel({ profileId, showTitle = true }: AllergyPanelProps)
   );
 }
 
-function AllergyFormSheet({
+export function AllergyFormSheet({
+  prefill,
+  subtitle,
   profileId,
   existing,
   catalog,
   onClose,
   onSaved,
 }: {
+  /** Start a new medication entry, e.g. from the discontinue flow. */
+  prefill?: { medicationName: string; allergyType: AllergyType };
+  subtitle?: string;
   profileId: string | null;
   existing: ProfileAllergyWithName | null;
   catalog: AllergyCatalogEntry[];
@@ -181,17 +188,21 @@ function AllergyFormSheet({
 
   // Substance = pick from the catalog (or enter a new one); Medication = type
   // a name, with suggestions from the active medications list.
-  const [medicationMode, setMedicationMode] = useState(false);
+  const [medicationMode, setMedicationMode] = useState(Boolean(prefill) && !existing);
   const [catalogSelection, setCatalogSelection] = useState(initialCatalogId ?? NEW_ENTRY_VALUE);
   const [newName, setNewName] = useState('');
-  const [medName, setMedName] = useState('');
+  const [medName, setMedName] = useState(prefill?.medicationName ?? '');
   const [medNames, setMedNames] = useState<string[]>([]);
-  const [allergyType, setAllergyType] = useState<AllergyType>(existing?.allergy_type ?? 'allergy');
+  const [allergyType, setAllergyType] = useState<AllergyType>(
+    prefill?.allergyType ?? existing?.allergy_type ?? 'allergy',
+  );
   const [lifeThreatening, setLifeThreatening] = useState(existing?.life_threatening ?? false);
   const [severity, setSeverity] = useState<AllergySeverity | null>(existing?.severity ?? null);
-  const [category, setCategory] = useState<AllergyCategory | null>(existing?.category ?? null);
+  const [category, setCategory] = useState<AllergyCategory | null>(
+    existing?.category ?? (prefill ? 'drug' : null),
+  );
   const [notes, setNotes] = useState(existing?.notes ?? '');
-  const [isActive, setIsActive] = useState(existing?.is_active ?? true);
+  const [isActive, setIsActive] = useState(prefill ? true : (existing?.is_active ?? true));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -246,7 +257,7 @@ function AllergyFormSheet({
       }
       onSaved();
     } catch (e) {
-      setFormError(e instanceof Error ? e.message : "Couldn't save allergy");
+      setFormError(e instanceof Error ? e.message : "Couldn't save");
       setSaving(false);
     }
   }
@@ -262,14 +273,15 @@ function AllergyFormSheet({
         await deleteAllergy(existing.id);
         onSaved();
       } catch (e) {
-        Alert.alert('Failed', e instanceof Error ? e.message : "Couldn't remove allergy");
+        Alert.alert('Failed', e instanceof Error ? e.message : "Couldn't remove");
       }
     });
   }
 
   return (
     <FormSheet
-      title="Allergies & Intolerances"
+      title={ALLERGY_LIST_TITLE}
+      subtitle={subtitle}
       onClose={requestClose}
       dismissible={!saving}
       error={formError}
@@ -359,15 +371,15 @@ function AllergyFormSheet({
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Allergy versus intolerance"
+            accessibilityLabel="What the types mean"
             hitSlop={10}
             onPress={() => setInfoOpen(true)}>
             <Ionicons name="information-circle" size={18} color="#0754A8" />
           </Pressable>
         </View>
         <View className="flex-row flex-wrap gap-1.5">
-          {TYPE_OPTIONS.map((opt) => (
-            <TagPill key={opt.value} label={opt.label} selected={allergyType === opt.value} onPress={() => setAllergyType(opt.value)} />
+          {ALLERGY_TYPES.map((t) => (
+            <TagPill key={t} label={ALLERGY_TYPE_LABELS[t]} selected={allergyType === t} onPress={() => setAllergyType(t)} />
           ))}
         </View>
       </View>
@@ -452,21 +464,17 @@ function AllergyFormSheet({
       {infoOpen ? (
         <Sheet onClose={() => setInfoOpen(false)}>
           <Text accessibilityRole="header" className="mb-3 text-lg font-bold text-brand-navy dark:text-white">
-            Allergy vs Intolerance
+            Which type should I choose?
           </Text>
-          <View className="gap-3">
-            <Text className="text-sm leading-5">
-              Choose <Text className="text-sm font-bold">Allergy</Text> when a reaction involves the immune system,
-              since this covers symptoms such as hives, swelling, trouble breathing, or anaphylaxis, and even small
-              amounts can trigger a response. If a reaction has ever been sudden, severe, or life-threatening, select
-              Allergy so it&apos;s flagged appropriately.
-            </Text>
-            <Text className="text-sm leading-5">
-              Choose <Text className="text-sm font-bold">Intolerance</Text> when the body has trouble processing a
-              substance without immune involvement, since this usually leads to milder digestive or discomfort symptoms
-              like bloating, gas, or headaches, and the reaction often depends on how much was consumed.
-            </Text>
-          </View>
+          <ScrollView className="max-h-96">
+            <View className="gap-3">
+              {ALLERGY_TYPES.map((t) => (
+                <Text key={t} className="text-sm leading-5">
+                  <Text className="text-sm font-bold">{ALLERGY_TYPE_LABELS[t]}:</Text> {ALLERGY_TYPE_DESCRIPTIONS[t]}
+                </Text>
+              ))}
+            </View>
+          </ScrollView>
           <Button label="Close" variant="ghost" className="mt-3" onPress={() => setInfoOpen(false)} />
         </Sheet>
       ) : null}

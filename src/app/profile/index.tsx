@@ -154,8 +154,8 @@ export default function MyProfileScreen() {
       />
       <NavCard
         icon="alert-circle-outline"
-        title="Allergies & Intolerances"
-        detail={`${allergyCount} ${allergyCount === 1 ? 'allergy' : 'allergies'}`}
+        title="Allergies and Adverse Reactions"
+        detail={`${allergyCount} ${allergyCount === 1 ? 'item' : 'items'}`}
         onPress={() => router.push('/profile/allergies')}
       />
 

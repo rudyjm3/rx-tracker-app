@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react';
 import { AppState, useColorScheme } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
+import { ReactionFormProvider } from '@/components/reaction-form';
 import { ActiveProfileProvider, useActiveProfile } from '@/lib/active-profile';
 import { getMedication } from '@/lib/medications';
 import {
@@ -111,7 +112,9 @@ export default function RootLayout() {
       <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
         <AuthProvider>
           <ActiveProfileProvider>
-            <RootNavigation />
+            <ReactionFormProvider>
+              <RootNavigation />
+            </ReactionFormProvider>
           </ActiveProfileProvider>
         </AuthProvider>
       </ThemeProvider>
