@@ -45,3 +45,30 @@ test("display", () => {
   assert.equal(formatHeight(165, "cm"), "165 cm (5 ft 5 in)");
   assert.equal(formatHeight(71.96, "ft"), "6 ft 0 in");
 });
+
+test("boundary heights survive a unit switch", () => {
+  for (const stored of [{ value: 50, unit: "cm" }, { value: 274, unit: "cm" }, { value: 108, unit: "in" }, { value: 20, unit: "in" }]) {
+    for (const unit of ["ft", "in", "cm"]) {
+      const parsed = parseHeight(switchHeightUnit(heightDraft(stored), unit), stored);
+      assert.equal(parsed.ok, true, `${stored.value} ${stored.unit} -> ${unit}`);
+      // and the saved result loads and saves again
+      assert.equal(parseHeight(heightDraft(parsed), parsed).ok, true);
+      const retyped = switchHeightUnit(heightDraft(parsed), unit === "cm" ? "in" : "cm");
+      assert.equal(parseHeight(retyped, parsed).ok, true);
+    }
+  }
+  for (const value of ["49.9", "274.4"]) {
+    const draft = editHeight(switchHeightUnit(heightDraft(none), "cm"), { value });
+    assert.equal(parseHeight(draft, none).ok, false, value);
+  }
+});
+
+test("unreadable input is kept when switching units, never cleared", () => {
+  const stored = { value: 65, unit: "in" };
+  const bad = editHeight(heightDraft(stored), { value: "65,5" });
+  const switched = switchHeightUnit(bad, "cm");
+  assert.equal(switched.value, "65,5");
+  assert.equal(parseHeight(switched, stored).ok, false);
+  // a box the person emptied can still be switched
+  assert.equal(switchHeightUnit(editHeight(heightDraft(stored), { value: "" }), "cm").unit, "cm");
+});

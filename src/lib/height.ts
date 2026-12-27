@@ -18,6 +18,10 @@ const MIN_INCHES = 20;
 const MAX_INCHES = 108;
 const MIN_CM = 50;
 const MAX_CM = 274;
+// One physical range for every mode, spanning both sets of limits, so a height
+// that is valid in one unit is still valid after switching to another.
+const LOWEST_INCHES = MIN_CM / CM_PER_INCH;
+const HIGHEST_INCHES = MAX_INCHES;
 
 export interface HeightDraft {
   unit: HeightUnit;
@@ -89,6 +93,10 @@ export function editHeight(draft: HeightDraft, patch: Partial<Pick<HeightDraft, 
 
 export function switchHeightUnit(draft: HeightDraft, unit: HeightUnit): HeightDraft {
   if (unit === draft.unit) return draft;
+  // Text that can't be converted stays put, so it gets reported on save
+  // instead of turning into a blank (which would delete the height).
+  const typed = typedInches(draft);
+  if (typed !== null && !Number.isFinite(typed)) return draft;
   return { ...draft, unit, ...textFor(unit, draft.exactInches) };
 }
 
@@ -114,12 +122,15 @@ export function parseHeight(draft: HeightDraft, stored: StoredHeight): ParsedHei
     if (inches < 0 || inches >= 12) return { ok: false, error: "Inches must be from 0 to 11.9." };
   }
 
-  const value = round1(unit === "cm" ? typed * CM_PER_INCH : typed);
-  const [min, max] = unit === "cm" ? [MIN_CM, MAX_CM] : [MIN_INCHES, MAX_INCHES];
-  if (value < min || value > max) {
+  // Range-check the unrounded height: the text shown after a unit switch is
+  // rounded, and that rounding can step just past a limit.
+  const exact = draft.exactInches ?? typed;
+  if (exact < LOWEST_INCHES - 1e-9 || exact > HIGHEST_INCHES + 1e-9) {
+    const [min, max] = unit === "cm" ? [MIN_CM, MAX_CM] : [MIN_INCHES, MAX_INCHES];
     const range = unit === "ft" ? "1 ft 8 in and 9 ft 0 in" : `${min} and ${max} ${unit}`;
     return { ok: false, error: `Height must be between ${range}.` };
   }
+  const value = round1(unit === "cm" ? exact * CM_PER_INCH : exact);
   return { ok: true, value, unit };
 }
 
