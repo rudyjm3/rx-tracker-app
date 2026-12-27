@@ -10,7 +10,7 @@ import { Field } from '@/components/ui/field';
 import { Screen } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
 import { UnitField } from '@/components/ui/unit-field';
-import { convertHeight, convertWeight } from '@/lib/family';
+import { convertWeight } from '@/lib/family';
 import {
   deleteAvatarIfManaged,
   getUserProfile,
@@ -21,6 +21,8 @@ import {
 } from '@/lib/user-profile';
 import type { UserProfile } from '@/lib/types/profile';
 import { isoToUsDate, maskBirthDateInput, usDateToIso } from '@/lib/utils';
+import { HeightField } from '@/components/ui/height-field';
+import { heightChanged, heightDraft, parseHeight } from '@/lib/height';
 
 // Profile picture upload is skipped this round — no image picker is
 // installed, same deferral already made for family member photos.
@@ -75,8 +77,7 @@ function EditForm({ profile, onSaved }: { profile: UserProfile | null; onSaved: 
   const [lastName, setLastName] = useState(profile?.last_name ?? '');
   const [displayName, setDisplayName] = useState(profile?.display_name ?? '');
   const [birthDate, setBirthDate] = useState(isoToUsDate(profile?.birth_date));
-  const [heightValue, setHeightValue] = useState(profile?.height_value != null ? String(profile.height_value) : '');
-  const [heightUnit, setHeightUnit] = useState<'in' | 'cm'>((profile?.height_unit as 'in' | 'cm') ?? 'in');
+  const [height, setHeight] = useState(() => heightDraft({ value: profile?.height_value, unit: profile?.height_unit }));
   const [weightValue, setWeightValue] = useState(profile?.weight_value != null ? String(profile.weight_value) : '');
   const [weightUnit, setWeightUnit] = useState<'lb' | 'kg'>((profile?.weight_unit as 'lb' | 'kg') ?? 'lb');
   const [avatar, setAvatar] = useState<AvatarChange>({ asset: null, remove: false });
@@ -85,17 +86,7 @@ function EditForm({ profile, onSaved }: { profile: UserProfile | null; onSaved: 
 
   const today = new Date().toISOString().slice(0, 10);
 
-  // Switching units must convert (not reinterpret) any value already
-  // typed — tapping "cm" on a field showing 65 (in) should show ~165
-  // (cm), not silently turn into 65cm.
-  function handleHeightUnitChange(unit: 'in' | 'cm') {
-    setHeightValue((prev) => {
-      const num = prev.trim() ? Number(prev) : null;
-      return num !== null && Number.isFinite(num) ? String(convertHeight(num, heightUnit, unit)) : prev;
-    });
-    setHeightUnit(unit);
-  }
-
+  // Switching units converts (not reinterprets) any value already typed.
   function handleWeightUnitChange(unit: 'lb' | 'kg') {
     setWeightValue((prev) => {
       const num = prev.trim() ? Number(prev) : null;
@@ -117,14 +108,13 @@ function EditForm({ profile, onSaved }: { profile: UserProfile | null; onSaved: 
       return;
     }
 
-    const heightNum = heightValue.trim() ? Number(heightValue) : null;
-    if (heightNum !== null) {
-      const [min, max] = heightUnit === 'cm' ? [50, 274] : [20, 108];
-      if (!Number.isFinite(heightNum) || heightNum < min || heightNum > max) {
-        setFormError(`Height must be between ${min} and ${max} ${heightUnit}.`);
-        return;
-      }
+    const storedHeight = { value: profile?.height_value, unit: profile?.height_unit };
+    const parsedHeight = parseHeight(height, storedHeight);
+    if (!parsedHeight.ok) {
+      setFormError(parsedHeight.error);
+      return;
     }
+    const heightNum = parsedHeight.value;
 
     const weightNum = weightValue.trim() ? Number(weightValue) : null;
     if (weightNum !== null) {
@@ -138,9 +128,7 @@ function EditForm({ profile, onSaved }: { profile: UserProfile | null; onSaved: 
     // Only bump the *_updated_at timestamp when the value actually
     // changed, so re-saving the form (e.g. to change just the name)
     // doesn't make an untouched height/weight look freshly measured.
-    const heightChanged =
-      heightNum !== (profile?.height_value ?? null) ||
-      (heightNum !== null && heightUnit !== (profile?.height_unit ?? 'in'));
+    const heightIsNew = heightChanged(height, storedHeight);
     const weightChanged =
       weightNum !== (profile?.weight_value ?? null) ||
       (weightNum !== null && weightUnit !== (profile?.weight_unit ?? 'lb'));
@@ -151,8 +139,8 @@ function EditForm({ profile, onSaved }: { profile: UserProfile | null; onSaved: 
       display_name: displayName.trim() || null,
       birth_date: birthIso,
       height_value: heightNum,
-      height_unit: heightNum === null ? null : heightUnit,
-      height_updated_at: heightNum === null ? null : heightChanged ? new Date().toISOString() : (profile?.height_updated_at ?? null),
+      height_unit: heightNum === null ? null : parsedHeight.unit,
+      height_updated_at: heightNum === null ? null : heightIsNew ? new Date().toISOString() : (profile?.height_updated_at ?? null),
       weight_value: weightNum,
       weight_unit: weightNum === null ? null : weightUnit,
       weight_updated_at: weightNum === null ? null : weightChanged ? new Date().toISOString() : (profile?.weight_updated_at ?? null),
@@ -200,15 +188,7 @@ function EditForm({ profile, onSaved }: { profile: UserProfile | null; onSaved: 
           autoCapitalize="none"
           autoCorrect={false}
         />
-        <UnitField
-          label="Height"
-          value={heightValue}
-          onChangeText={setHeightValue}
-          placeholder={heightUnit === 'cm' ? 'e.g. 165' : 'e.g. 65'}
-          units={['in', 'cm'] as const}
-          unit={heightUnit}
-          onUnitChange={handleHeightUnitChange}
-        />
+        <HeightField draft={height} onChange={setHeight} />
         <UnitField
           label="Weight"
           value={weightValue}
