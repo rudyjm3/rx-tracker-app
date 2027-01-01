@@ -8,11 +8,12 @@
 // source for "every strength this drug comes in" and the SPL document
 // (openfda.spl_set_id) each listing belongs to. Response shape (verified
 // against the live endpoint):
-//   results[]: { generic_name, brand_name, dosage_form,
+//   results[]: { generic_name, brand_name, dosage_form, route?: string[],
 //     active_ingredients?: [{ name, strength: ".25 mg/1" | "1 mg/mL" | ... }],
 //     openfda?: { spl_set_id?: string[] } }
 // active_ingredients and openfda.spl_set_id are each missing on some
 // listings; zero matches come back as HTTP 404 { error: { code: NOT_FOUND } }.
+import { DOSE_FORM_OPTIONS } from "@/lib/dose-forms";
 import { parseStrength } from "@/lib/utils";
 
 const OPENFDA_NDC_BASE = "https://api.fda.gov/drug/ndc.json";
@@ -24,6 +25,9 @@ export interface NdcProduct {
   // Display form of the strength, e.g. "2mg", "1mg/mL", "20/12.5mg".
   strengthLabel: string;
   setId: string | null;
+  // One of the DOSE_FORM_OPTIONS values, or null when the listing gives no
+  // usable form.
+  doseForm: string | null;
 }
 
 export interface NdcSuggestion extends NdcProduct {
@@ -59,6 +63,30 @@ function strengthLabelFor(strengths: string[]): string {
   return strengths
     .map((s) => s.replace(/(\d*\.?\d+)/g, (m) => cleanNumber(m)).replace(/\s+/g, ""))
     .join(" / ");
+}
+
+// Maps the directory's dosage_form ("TABLET, FILM COATED", "PATCH, EXTENDED
+// RELEASE") and route to one of the app's dose forms.
+export function doseFormFor(dosageForm: unknown, route: unknown): string | null {
+  const form = typeof dosageForm === "string" ? dosageForm.toUpperCase() : "";
+  // A kit holds more than one thing, so it has no single form.
+  if (!form || form.startsWith("KIT")) return null;
+  const routes = Array.isArray(route) ? route.join(" ").toUpperCase() : "";
+
+  if (form.startsWith("PATCH") || (routes.includes("TRANSDERMAL") && /SYSTEM|FILM/.test(form))) {
+    return "patch";
+  }
+  if (form.includes("TABLET")) return "tablet";
+  if (form.includes("CAPSULE")) return "capsule";
+  if (form.includes("INJECT")) return "injection";
+  if (form.includes("INHALANT") || routes.includes("INHALATION")) return "inhaler";
+  if (form.includes("DROPS") || (/OPHTHALMIC|OTIC/.test(routes) && /SOLUTION|SUSPENSION/.test(form))) {
+    return "drops";
+  }
+  if (/\bORAL\b/.test(routes) && /SOLUTION|SUSPENSION|SYRUP|ELIXIR|LIQUID|CONCENTRATE/.test(form)) {
+    return "liquid";
+  }
+  return "other";
 }
 
 const DELIVERY_RATE = /\s*\/\s*\d*\s*(?:d|day|h|hr|wk|week)\s*$/i;
@@ -101,6 +129,7 @@ export function normalizeNdcProducts(data: unknown): NdcProduct[] {
       doseUnit: parsed?.unit ?? null,
       strengthLabel: strengthLabelFor(strengths),
       setId,
+      doseForm: doseFormFor(result.dosage_form, result.route),
     });
   }
   return products;
@@ -108,7 +137,14 @@ export function normalizeNdcProducts(data: unknown): NdcProduct[] {
 
 const MAX_SUGGESTIONS = 30;
 
-// One suggestion per distinct name + strength (the directory lists the same
+// "Clonidine 0.1mg · Patch"
+function suggestionLabel(product: NdcProduct): string {
+  const name = product.strengthLabel ? `${product.name} ${product.strengthLabel}` : product.name;
+  const form = DOSE_FORM_OPTIONS.find((option) => option.value === product.doseForm)?.label;
+  return form ? `${name} · ${form}` : name;
+}
+
+// One suggestion per distinct name + strength + form (the directory lists the same
 // product once per labeler/package), carrying the first SPL set id seen.
 export function toSuggestions(products: NdcProduct[], strengthFilter?: number | null): NdcSuggestion[] {
   const byKey = new Map<string, NdcSuggestion>();
@@ -119,7 +155,7 @@ export function toSuggestions(products: NdcProduct[], strengthFilter?: number | 
     ) {
       continue;
     }
-    const key = `${product.name.toLowerCase()}|${product.strengthLabel}`;
+    const key = `${product.name.toLowerCase()}|${product.strengthLabel}|${product.doseForm}`;
     const existing = byKey.get(key);
     if (existing) {
       if (!existing.setId && product.setId) existing.setId = product.setId;
@@ -127,7 +163,7 @@ export function toSuggestions(products: NdcProduct[], strengthFilter?: number | 
     }
     byKey.set(key, {
       ...product,
-      label: product.strengthLabel ? `${product.name} ${product.strengthLabel}` : product.name,
+      label: suggestionLabel(product),
     });
   }
   return [...byKey.values()]
@@ -135,7 +171,8 @@ export function toSuggestions(products: NdcProduct[], strengthFilter?: number | 
       (a, b) =>
         a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
         (a.doseAmount ?? Infinity) - (b.doseAmount ?? Infinity) ||
-        a.strengthLabel.localeCompare(b.strengthLabel),
+        a.strengthLabel.localeCompare(b.strengthLabel) ||
+        (a.doseForm ?? "").localeCompare(b.doseForm ?? ""),
     )
     .slice(0, MAX_SUGGESTIONS);
 }
@@ -172,6 +209,7 @@ export interface DrugSuggestion {
   doseAmount: number | null;
   doseUnit: string | null;
   setId: string | null;
+  doseForm: string | null;
 }
 
 async function fetchProducts(words: string[], signal?: AbortSignal): Promise<NdcProduct[]> {
