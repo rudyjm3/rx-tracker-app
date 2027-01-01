@@ -61,6 +61,8 @@ function strengthLabelFor(strengths: string[]): string {
     .join(" / ");
 }
 
+const DELIVERY_RATE = /\s*\/\s*\d*\s*(?:d|day|h|hr|wk|week)\s*$/i;
+
 export function normalizeNdcProducts(data: unknown): NdcProduct[] {
   const results =
     data && typeof data === "object" && Array.isArray((data as { results?: unknown }).results)
@@ -84,7 +86,10 @@ export function normalizeNdcProducts(data: unknown): NdcProduct[] {
           .filter(Boolean)
       : [];
     // Only a single-ingredient, per-dosage-unit strength is a usable dose.
-    const parsed = strengths.length === 1 ? parseStrength(strengths[0]) : null;
+    // Patches are listed as a delivery rate (".1 mg/d", "25 ug/h"); the amount
+    // per day or hour is the strength people know the patch by.
+    const parsed =
+      strengths.length === 1 ? parseStrength(strengths[0].replace(DELIVERY_RATE, "")) : null;
 
     const openfda = result.openfda as { spl_set_id?: unknown } | undefined;
     const setIds = Array.isArray(openfda?.spl_set_id) ? openfda.spl_set_id : [];
