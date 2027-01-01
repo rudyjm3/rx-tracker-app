@@ -533,6 +533,7 @@ export function MedicationWizard({
       ...prev,
       name: s.name,
       ...(s.doseAmount != null && s.doseUnit ? { doseAmount: String(s.doseAmount), doseUnit: s.doseUnit } : {}),
+      ...(s.doseForm ? { doseForm: s.doseForm } : {}),
       dailymedSetId: s.setId ?? '',
     }));
   }
