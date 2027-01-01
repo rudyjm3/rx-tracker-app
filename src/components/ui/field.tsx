@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import { Pressable, TextInput, View, type TextInputProps } from 'react-native';
 
 import { cn } from '@/lib/cn';
@@ -13,7 +13,7 @@ import { Text } from './text';
 // trailing show/hide toggle.
 // Bare input with the default control styling, for rows that supply their own
 // label (e.g. "Mark dose missed after [ 60 ] minutes").
-export function Input({ className, ...props }: TextInputProps & { className?: string }) {
+export function Input({ className, ...props }: TextInputProps & { className?: string; ref?: Ref<TextInput> }) {
   return (
     <TextInput
       placeholderTextColor="#60708A"

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, View, type TextInput } from 'react-native';
 
 import { Input } from '@/components/ui/field';
 import { Text } from '@/components/ui/text';
@@ -30,6 +30,7 @@ export function DrugNameAutocomplete({ value, onChangeText, onSelect, placeholde
   // Only keystrokes open the list; a programmatic value change (a pick, or
   // the edit form hydrating) must not re-open it.
   const [typed, setTyped] = useState(false);
+  const inputRef = useRef<TextInput>(null);
   const term = value.trim();
   const active = typed && focused && term.length >= MIN_CHARS;
 
@@ -63,6 +64,7 @@ export function DrugNameAutocomplete({ value, onChangeText, onSelect, placeholde
   return (
     <View>
       <Input
+        ref={inputRef}
         value={value}
         onChangeText={(v) => {
           setTyped(true);
@@ -84,24 +86,31 @@ export function DrugNameAutocomplete({ value, onChangeText, onSelect, placeholde
       />
       {active && (!current || current.items.length > 0) && (
         // Suggestion list: radius 10, border, shadow-card (DESIGN.md 6.3).
-        <View className="mt-1 max-h-56 overflow-hidden rounded-control border border-brand-border bg-white shadow-card dark:border-night-border dark:bg-night-card">
+        // It scrolls inside the form's own scroll view, which Android only
+        // allows with nestedScrollEnabled.
+        <View className="mt-1 overflow-hidden rounded-control border border-brand-border bg-white shadow-card dark:border-night-border dark:bg-night-card">
           {!current ? (
             <ActivityIndicator className="p-4" />
           ) : (
-            current.items.map((suggestion) => (
-              <Pressable
-                key={`${suggestion.label}|${suggestion.setId ?? ''}`}
-                accessibilityRole="button"
-                className="min-h-11 justify-center px-3 py-2 active:bg-brand-bg dark:active:bg-night-selected"
-                onPress={() => {
-                  setTyped(false);
-                  setResults({ term: '', items: [] });
-                  onSelect(suggestion);
-                }}
-              >
-                <Text className="text-sm">{suggestion.label}</Text>
-              </Pressable>
-            ))
+            <ScrollView className="max-h-56" nestedScrollEnabled keyboardShouldPersistTaps="handled">
+              {current.items.map((suggestion) => (
+                <Pressable
+                  key={`${suggestion.label}|${suggestion.setId ?? ''}`}
+                  accessibilityRole="button"
+                  className="min-h-11 justify-center px-3 py-2 active:bg-brand-bg dark:active:bg-night-selected"
+                  onPress={() => {
+                    // Leave the field first so the keyboard lets go of the
+                    // half-typed word before the picked name replaces it.
+                    inputRef.current?.blur();
+                    setTyped(false);
+                    setResults({ term: '', items: [] });
+                    onSelect(suggestion);
+                  }}
+                >
+                  <Text className="text-sm">{suggestion.label}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
           )}
         </View>
       )}
